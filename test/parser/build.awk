@@ -145,20 +145,30 @@ function sh_write()
 	if (name in written) {
 		printf "build.awk: duplicate case name '%s'\n", name
 
+		failed = 1
 		exit 1
 	}
 	written[name] = 1
+
+	if ((want != "ok") && (want != "err")) {
+		printf "build.awk: case '%s' has invalid '@want' verdict '%s'\n", name, want
+
+		failed = 1
+		exit 1
+	}
 
 	# An error case without a match text would pass on any alert, and a
 	# '|' in a text field would corrupt the index line.
 	if ((want == "err") && (text == "")) {
 		printf "build.awk: case '%s' has no '@match' text\n", name
 
+		failed = 1
 		exit 1
 	}
 	if (index(text warn nowarn noalert, "|") > 0) {
 		printf "build.awk: case '%s' holds a '|' in a text field\n", name
 
+		failed = 1
 		exit 1
 	}
 
@@ -196,7 +206,17 @@ function sh_write()
 	printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", name, want, text, mode, kw, rule, warn, nowarn, noalert, sh_needs() > idxfile
 }
 
-/^@case /  { sh_reset(); name = sh_value($0); next }
+/^@case / {
+	if (name != "") {
+		printf "build.awk: case '%s' is missing '@end' before next '@case'\n", name
+
+		failed = 1
+		exit 1
+	}
+	sh_reset()
+	name = sh_value($0)
+	next
+}
 /^@kw /    { kw    = sh_value($0); next }
 /^@rule /  { rule  = sh_value($0); next }
 /^@tmpl /  { tmpl  = sh_value($0); next }
@@ -233,5 +253,10 @@ function sh_write()
 }
 
 END {
+	if (!failed && (name != "")) {
+		printf "build.awk: case '%s' is missing '@end' at end of input\n", name
+
+		exit 1
+	}
 	close(idxfile)
 }

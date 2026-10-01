@@ -97,17 +97,17 @@ function emit(name, kw, tmpl, event, want, match_text, prelude, l1, l2,   pnum, 
 	count = split(shapes, shape, ",")
 
 	for (i = 1; i <= count; i++) {
-		want = ""
-
-		if (split(shape[i], part, ":") == 2) {
-			shape[i] = part[1]
-			want     = part[2]
+		parts = split(trim(shape[i]), part, ":")
+		id = part[1]
+		if (!(id in dflt)) {
+			printf "gen.awk: row '%s' has unknown shape '%s'\n", name, id > "/dev/stderr"
+			exit 1
 		}
-
-		id = shape[i]
-
-		if (want == "")
-			want = dflt[id]
+		if ((parts > 2) || ((parts == 2) && (part[2] != "ok") && (part[2] != "err"))) {
+			printf "gen.awk: row '%s' has invalid verdict override '%s'\n", name, shape[i] > "/dev/stderr"
+			exit 1
+		}
+		want = (parts == 2) ? part[2] : dflt[id]
 
 		forbid = ((id == "condforbid") || (id == "unlessforbid"))
 		text   = forbid ? condmatch : dupmatch

@@ -9,12 +9,14 @@
 
 SH_EX_USAGE=64
 SH_EX_NOINPUT=66
+SH_EX_UNAVAILABLE=69
 SH_EX_SOFTWARE=70
 
        SH_NAME="$(basename "${0}" .sh)"
     SH_CONFDIR="${SH_NAME#run-}"
     SH_LOG_DIR="_logs"
 SH_ARG_HAPROXY=
+SH_ARG_TIMEOUT="10"
  SH_ARG_FILTER=
    SH_OPT_KEEP=
 SH_OPT_KEEP_ALL=
@@ -23,6 +25,7 @@ SH_OPT_VERBOSE=
     SH_HAS_YAML=
       SH_TMPDIR=
          SH_LOG=
+   SH_CHILD_PID=
         SH_PASS=0
         SH_FAIL=0
         SH_SKIP=0
@@ -30,9 +33,10 @@ SH_OPT_VERBOSE=
 sh_usage ()
 {
 	echo
-	echo "usage: ${SH_NAME}.sh [-k <pattern>] [-x] [-X] [-v] [-h] [<haproxy>]"
+	echo "usage: ${SH_NAME}.sh [-k <pattern>] [-t <seconds>] [-x] [-X] [-v] [-h] [<haproxy>]"
 	echo
-	echo "  -k <pattern>  run only the cases whose name matches the pattern"
+	echo "  -k <pattern>  run cases whose name matches a basic regular expression"
+	echo "  -t <seconds>  timeout for every probe and case (default: 10)"
 	echo "  -x            keep the configuration file of every failed case"
 	echo "  -X            keep the configuration file of every case"
 	echo "  -v            show the alert text of every case"
@@ -42,9 +46,39 @@ sh_usage ()
 
 sh_cleanup ()
 {
+	if test -n "${SH_CHILD_PID}"; then
+		kill -USR1 "${SH_CHILD_PID}" 2>/dev/null || :
+		wait "${SH_CHILD_PID}" 2>/dev/null || :
+		SH_CHILD_PID=
+	fi
 	if test -n "${SH_TMPDIR}" -a -d "${SH_TMPDIR}"; then
 		rm -rf "${SH_TMPDIR}"
 	fi
+}
+
+sh_haproxy ()
+{
+	_arg_output="${1}"
+	_arg_cfg="${2}"
+	shift 2
+	_var_start="$(date +%s)"
+	OTEL_PARSER_CFG="${_arg_cfg}" timeout --foreground --signal=USR1 --kill-after=1 "${SH_ARG_TIMEOUT}" \
+		"${SH_ARG_HAPROXY}" "${@}" >"${_arg_output}" 2>&1 &
+	SH_CHILD_PID="${!}"
+	wait "${SH_CHILD_PID}"
+	_var_status="${?}"
+	SH_CHILD_PID=
+	# timeout sends its KILL a second past the limit; a KILL that lands
+	# sooner came from elsewhere and stays a crash.
+	if test "${_var_status}" -eq 137; then
+		if test "$(($(date +%s) - _var_start))" -gt "${SH_ARG_TIMEOUT}"; then
+			_var_status=124
+		fi
+	fi
+	if test "${_var_status}" -eq 124; then
+		echo "${SH_NAME}: HAProxy timed out after ${SH_ARG_TIMEOUT} seconds" >>"${_arg_output}"
+	fi
+	return "${_var_status}"
 }
 
 sh_probe_vars ()
@@ -64,8 +98,11 @@ sh_probe_vars ()
 		echo "        otel-event on-frontend-http-request"
 	} >"${_var_cfg}"
 
-	if OTEL_PARSER_CFG="${_var_cfg}" "${SH_ARG_HAPROXY}" -c -f "${SH_CONFDIR}/haproxy.cfg" >"${_var_out}" 2>&1; then
+	if sh_haproxy "${_var_out}" "${_var_cfg}" -c -f "${SH_CONFDIR}/haproxy.cfg"; then
 		SH_HAS_VARS="true"
+	elif test "${?}" -eq 124; then
+		sed -e 's/^/       /' "${_var_out}" >&2
+		return 1
 	elif ! grep -q "invalid context storage type" "${_var_out}"; then
 		echo "${SH_NAME}: cannot tell whether the executable takes 'use-vars'" >&2
 		sed -e 's/^/       /' "${_var_out}" >&2
@@ -80,7 +117,7 @@ sh_probe_yaml ()
 {
 	_var_out="${SH_TMPDIR}/_probe-yaml.log"
 
-	if ! "${SH_ARG_HAPROXY}" -vv >"${_var_out}" 2>&1; then
+	if ! sh_haproxy "${_var_out}" "" -vv; then
 		echo "${SH_NAME}: cannot read the build options of the executable" >&2
 		sed -e 's/^/       /' "${_var_out}" >&2
 
@@ -119,7 +156,7 @@ sh_case_run ()
 		_var_proxy="${SH_CONFDIR}/haproxy-${_arg_mode}.cfg"
 	fi
 
-	OTEL_PARSER_CFG="${_var_cfg}" "${SH_ARG_HAPROXY}" -c -f "${_var_proxy}" >"${_var_out}" 2>&1
+	sh_haproxy "${_var_out}" "${_var_cfg}" -c -f "${_var_proxy}"
 	_var_rc="${?}"
 
 	grep '^\[ALERT\]' "${_var_out}" | grep -v \
@@ -131,8 +168,11 @@ sh_case_run ()
 	_var_mark="PASS"
 	_var_note=
 
-	# A crash fails the case whatever it expects.
-	if test "${_var_rc}" -ge 128; then
+	# A timeout or crash fails the case whatever it expects.
+	if test "${_var_rc}" -eq 124; then
+		_var_mark="FAIL"
+		_var_note="timed out after ${SH_ARG_TIMEOUT} seconds"
+	elif test "${_var_rc}" -ge 128; then
 		_var_mark="FAIL"
 		_var_note="crashed, exit status ${_var_rc}"
 	elif test "${_arg_want}" = "ok"; then
@@ -209,12 +249,14 @@ sh_case_run ()
 	fi
 }
 
-while getopts hk:vxX c; do
+while getopts hk:t:vxX c; do
 	case "${c}" in
 		h)  sh_usage
 		    exit 0
 		    ;;
 		k)  SH_ARG_FILTER="${OPTARG}"
+		    ;;
+		t)  SH_ARG_TIMEOUT="${OPTARG}"
 		    ;;
 		v)  SH_OPT_VERBOSE="true"
 		    ;;
@@ -228,6 +270,33 @@ while getopts hk:vxX c; do
 	esac
 done
 shift $((OPTIND - 1))
+
+if test "${#}" -gt 1; then
+	echo "${SH_NAME}: too many arguments" >&2
+	sh_usage >&2
+	exit "${SH_EX_USAGE}"
+fi
+
+# grep keeps the basic regular expression semantics used to select cases.
+if test -n "${SH_ARG_FILTER}"; then
+	grep -e "${SH_ARG_FILTER}" /dev/null >/dev/null 2>&1
+	if test "${?}" -gt 1; then
+		echo "${SH_NAME}: invalid -k regular expression '${SH_ARG_FILTER}'" >&2
+		sh_usage >&2
+		exit "${SH_EX_USAGE}"
+	fi
+fi
+
+if ! test "${SH_ARG_TIMEOUT}" -gt 0 2>/dev/null; then
+	echo "${SH_NAME}: -t requires a positive integer number of seconds" >&2
+	sh_usage >&2
+	exit "${SH_EX_USAGE}"
+fi
+
+if ! timeout --foreground --signal=USR1 --kill-after=1 1 true >/dev/null 2>&1; then
+	echo "${SH_NAME}: a timeout command that takes the GNU options is required" >&2
+	exit "${SH_EX_UNAVAILABLE}"
+fi
 
 SH_ARG_HAPROXY="${1:-${PWD}/../../haproxy/haproxy}"
 
@@ -245,25 +314,19 @@ SH_ARG_HAPROXY="$(realpath -L "${SH_ARG_HAPROXY}")"
 mkdir -p "${SH_LOG_DIR}" || exit ${SH_EX_SOFTWARE}
 
 SH_TMPDIR="$(mktemp -d)" || exit ${SH_EX_SOFTWARE}
-SH_LOG="${SH_LOG_DIR}/_log-${SH_NAME}-$(date +%s)"
+SH_LOG="${SH_LOG_DIR}/_log-${SH_NAME}-$(date +%s)-${$}"
 
-trap sh_cleanup EXIT HUP INT TERM
+# A signal has to end the run: going on without the temporary directory would
+# only fail every case that is left.
+trap sh_cleanup EXIT
+trap 'echo "${SH_NAME}: interrupted" >&2; exit "${SH_EX_SOFTWARE}"' HUP INT TERM
 
 mkdir -p "${SH_TMPDIR}/cases" || exit ${SH_EX_SOFTWARE}
-
-#
-# The 'use-vars' context storage exists only in an executable built with
-# OTEL_USE_VARS=1, and the OTel configuration file is read only by one linked
-# against the wrapper library, so the cases needing either are held against the
-# build at hand.
-#
-sh_probe_vars || exit ${SH_EX_SOFTWARE}
-sh_probe_yaml || exit ${SH_EX_SOFTWARE}
 
 {
 	awk -f "${SH_CONFDIR}/gen.awk" "${SH_CONFDIR}/rules.tab" || exit ${SH_EX_SOFTWARE}
 	cat "${SH_CONFDIR}"/cases/*.cases
-} >"${SH_TMPDIR}/records"
+} >"${SH_TMPDIR}/records" || exit ${SH_EX_SOFTWARE}
 
 awk -f "${SH_CONFDIR}/build.awk" \
 	-v yml="$(realpath -L "${SH_CONFDIR}/otel.yml")" \
@@ -274,9 +337,24 @@ awk -f "${SH_CONFDIR}/build.awk" \
 
 if test -n "${SH_ARG_FILTER}"; then
 	_var_count="$(cut -d'|' -f1 <"${SH_TMPDIR}/index" | grep -c -- "${SH_ARG_FILTER}")"
+	if test "${_var_count}" -eq 0; then
+		echo "${SH_NAME}: no cases match -k '${SH_ARG_FILTER}'" >&2
+		sh_usage >&2
+		exit "${SH_EX_USAGE}"
+	fi
 else
 	_var_count="$(wc -l <"${SH_TMPDIR}/index")"
 fi
+
+#
+# The 'use-vars' context storage exists only in an executable built with
+# OTEL_USE_VARS=1, and the OTel configuration file is read only by one linked
+# against the wrapper library, so the cases needing either are held against the
+# build at hand.  The filter probe comes first, because without the filter the
+# storage probe cannot tell what the executable takes.
+#
+sh_probe_yaml || exit ${SH_EX_SOFTWARE}
+sh_probe_vars || exit ${SH_EX_SOFTWARE}
 
 echo "executing: ${SH_ARG_HAPROXY}, ${_var_count} case(s)" >"${SH_LOG}"
 

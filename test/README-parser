@@ -40,17 +40,29 @@ Files
 Running
 -------
 
-  % ./run-parser.sh [-k <pattern>] [-x] [-X] [-v] [-h] [<haproxy>]
+  % ./run-parser.sh [-k <pattern>] [-t <seconds>] [-x] [-X] [-v] [-h]
+                    [<haproxy>]
 
-    -k <pattern>  run only the cases whose name matches the pattern
+    -k <pattern>  run cases whose name matches a basic regular expression
+    -t <seconds>  positive integer timeout for each probe and case (default: 10)
     -x            keep the configuration file of every failed case in _logs
     -X            keep the configuration file of every case, failed or not
     -v            show the alert text of every case, not only of the failed
     -h            show the help and exit
 
 The HAProxy executable defaults to ../../haproxy/haproxy.  The exit status is 0
-when every case holds, EX_SOFTWARE (70) when one fails, and the full alert and
-warning text of the run is kept in the log file named on the last output line.
+when every case holds, EX_USAGE (64) for a bad option, a surplus argument or a
+'-k' that is malformed or matches no case, EX_NOINPUT (66) when the HAProxy
+executable is missing or cannot be run, and EX_SOFTWARE (70) when a case or a
+prerequisite fails or a signal interrupts the run.  The full alert and warning
+text of the run is kept in the log file named on the last output line.
+
+The driver needs a timeout command that takes the GNU options and ends with
+EX_UNAVAILABLE (69) without one.  Every probe and case has a ten-second limit,
+changed with '-t'.  A timeout fails the run, even if the case expects rejection.
+The driver sends USR1 to stop its owned check and waits for it, using KILL after
+another second if needed.  HUP, INT and TERM sent to the driver also stop and
+reap the active check before the driver removes its temporary files.
 
 Two kinds of case ask for a build of their own.  The 'use-vars' context storage
 word exists only in an executable built with the OTEL_USE_VARS=1 option, and the
@@ -135,6 +147,9 @@ The format of the table and the list of shapes are described in the header of
 the file itself.  Adding a keyword there is one row; a rule that changes in
 section 4.5 is one field.
 
+The generator rejects any unknown shape name and any verdict override other
+than 'ok' or 'err'.  A generation failure stops the driver before any case runs.
+
 
 The case files
 --------------
@@ -150,6 +165,10 @@ a repetition, so it is accepted, and a scope-level keyword compares its lines
 within one otel-scope only, while a span re-activated in another otel-scope
 carries a context of its own there.  The record format itself is described in
 the header of parser/build.awk.
+
+Every case must end with an '@end' directive, including the last case in a file.
+The builder rejects an unfinished case at the next '@case' or at end of input.
+It also rejects an '@want' verdict other than 'ok' or 'err'.
 
 The args.cases and check.cases files carry what reaches past the definition
 rules.  In the first a keyword is written with a value it cannot take, with a
@@ -190,5 +209,23 @@ one rule of their own: every clause they name as writable once needs a case
 that writes it twice on one line.  Such a case says so with a 'clause:<name>'
 tag in its '@rule' field, so a clause named in the section without the matching
 case fails the run.
+
+A sentence of those paragraphs that no shape can carry needs a case tagged with
+its name, written as '<kind>:<name>' in the '@rule' field, and the tag counts
+only on a case of the keyword the sentence names.  The sentence that lets one
+name stand in two lists of a line takes 'twolists:parent-link' on a span, the
+per-item 'attr' clause takes 'peritem:attr' on a log-record and on an exception,
+the clause a link and an instrument update may leave out after the first takes
+'omit:link' and 'omit:instrument' on those keywords, while the sample grouping
+exceptions take 'one:attr' on a link, 'one:time' on an event, and 'one:value'
+and 'one:bounds' on an instrument.  A sentence without its case fails the run,
+and so does a sentence reworded so that rules.awk no longer finds the phrase
+it looks for.
+
+Every rules.tab row that carries the 'condforbid' shape must also carry the
+'unlessforbid' shape beside it, and both must be errors unless the row gives
+them no alert text.  Only a keyword that the section exempts from the condition
+ban may do that, so a row that drops one of the spellings, weakens a verdict or
+loses its alert text fails the run as well.
 
 Both reports are skipped when the case set is filtered with '-k'.

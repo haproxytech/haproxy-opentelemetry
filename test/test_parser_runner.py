@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+#
+# Copyright 2026 HAProxy Technologies, Miroslav Zagorac <mzagorac@haproxy.com>
+#
+# Check parser runner diagnostics without an HAProxy build.
+#
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+TESTDIR = Path(__file__).resolve().parent
+WORKROOT = Path(tempfile.gettempdir()) / 'haproxy-otel-usability-checks'
+
+
+class ParserRunnerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        WORKROOT.mkdir(parents=True, exist_ok=True)
+        cls.test_lock = (WORKROOT / 'parser-runner.lock').open('w')
+        cls.addClassCleanup(cls.test_lock.close)
+        fcntl.flock(cls.test_lock, fcntl.LOCK_EX)
+
+    def setUp(self):
+        self.work = WORKROOT / 'parser-runner' / self._testMethodName
+        # An interrupted run skips its cleanups and leaves the directory.
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.work)
+        self.parser = self.work / 'parser'
+        (self.parser / 'cases').mkdir(parents=True)
+        shutil.copy2(TESTDIR / 'run-parser.sh', self.work)
+        for name in ('gen.awk', 'build.awk'):
+            shutil.copy2(TESTDIR / 'parser' / name, self.parser)
+        for name in ('otel.yml', 'otel-invalid.yml', 'haproxy.cfg'):
+            (self.parser / name).write_text('')
+        self.rules = self.parser / 'rules.tab'
+        self.rules.write_text('')
+        self.cases = self.parser / 'cases' / 'fixture.cases'
+        self.cases.write_text('@case ordinary\n@body\n@end\n')
+        self.calls = self.work / 'calls'
+        self.executable = self.work / 'haproxy-fixture'
+        self.executable.write_text('#!%s\n' % sys.executable + '''\
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+
+calls = Path(os.environ['FIXTURE_CALLS'])
+with calls.open('a') as output:
+    output.write(' '.join(sys.argv[1:]) + '\\n')
+config = os.environ.get('OTEL_PARSER_CFG', '')
+if '-vv' in sys.argv:
+    stage = 'yaml' if calls.read_text().splitlines().count('-vv') == 1 else 'class'
+    if os.environ.get('FIXTURE_NO_OTEL') != 'true':
+        print('OpenTelemetry support', flush=True)
+        print('C++ version none', flush=True)
+else:
+    stage = 'vars' if Path(config).name == '_probe-vars.cfg' else 'case'
+if os.environ.get('FIXTURE_KILL') == stage:
+    os.kill(os.getpid(), signal.SIGKILL)
+if os.environ.get('FIXTURE_HANG') == stage:
+    if os.environ.get('FIXTURE_IGNORE_USR1') == 'true':
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+    else:
+        signal.signal(signal.SIGUSR1, lambda signum, frame: sys.exit(0))
+    marker = Path(str(calls) + '.hung')
+    pending = Path(str(marker) + '.pending')
+    pending.write_text(json.dumps({'pid': os.getpid(), 'config': config}))
+    pending.replace(marker)
+    print('[ALERT] partial parser output', flush=True)
+    while True:
+        signal.pause()
+''')
+        self.executable.chmod(0o755)
+
+    def run_parser(self, pattern='^ordinary$', missing_filter=False, surplus=(), options=(), extra_env=None):
+        env = os.environ.copy()
+        env['FIXTURE_CALLS'] = str(self.calls)
+        env['FIXTURE_NO_OTEL'] = 'true' if missing_filter else ''
+        env.update(extra_env or {})
+        return subprocess.run(['/bin/sh', './run-parser.sh', '-k', pattern] + list(options) +
+                              [str(self.executable)] + list(surplus), cwd=self.work, env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+
+    def assert_generation_failure(self, diagnostic):
+        result = self.run_parser()
+        self.assertEqual(result.returncode, 70, result.stdout + result.stderr)
+        self.assertIn(diagnostic, result.stdout + result.stderr)
+        self.assertNotIn('PASS [', result.stdout)
+        self.assertFalse(self.calls.exists(), 'generation must precede probes')
+
+    def test_malformed_filter(self):
+        result = self.run_parser('[')
+        self.assertEqual(result.returncode, 64)
+        self.assertIn('invalid -k regular expression', result.stderr)
+        self.assertIn('usage:', result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_filter_matches_no_case(self):
+        result = self.run_parser('^absent$')
+        self.assertEqual(result.returncode, 64)
+        self.assertIn('no cases match -k', result.stderr)
+        self.assertIn('usage:', result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_unterminated_last_case(self):
+        self.cases.write_text('@case ordinary\n@body\n')
+        self.assert_generation_failure("missing '@end' at end of input")
+
+    def test_unterminated_middle_case(self):
+        self.cases.write_text('@case unfinished\n@body\n@case ordinary\n@body\n@end\n')
+        self.assert_generation_failure("missing '@end' before next '@case'")
+
+    def test_unknown_shape_with_ok_verdict(self):
+        self.rules.write_text('span|scope|-|-|span @KEY@|one|two|-|-|unknown:ok\n')
+        self.assert_generation_failure("unknown shape 'unknown'")
+
+    def test_invalid_shape_verdict(self):
+        self.rules.write_text('span|scope|-|-|span @KEY@|one|two|-|-|bare:maybe\n')
+        self.assert_generation_failure("invalid verdict override 'bare:maybe'")
+
+    def test_invalid_case_verdict(self):
+        self.cases.write_text('@case ordinary\n@want maybe\n@body\n@end\n')
+        self.assert_generation_failure("invalid '@want' verdict 'maybe'")
+
+    def test_missing_filter_precedes_storage_probe(self):
+        result = self.run_parser(missing_filter=True)
+        self.assertEqual(result.returncode, 70)
+        self.assertIn('the executable carries no OTel filter', result.stderr)
+        self.assertNotIn('use-vars', result.stderr)
+        self.assertEqual(self.calls.read_text(), '-vv\n')
+
+    def test_selected_case_succeeds(self):
+        result = self.run_parser('^ord.*ary$')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS [ordinary]', result.stdout)
+        self.assertIn('PASS 1, FAIL 0, SKIP 0', result.stdout)
+
+    def test_surplus_argument(self):
+        result = self.run_parser(surplus=['surplus'])
+        self.assertEqual(result.returncode, 64)
+        self.assertIn('too many arguments', result.stderr)
+        self.assertIn('usage:', result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_invalid_timeout(self):
+        for value in ('0', '-1', 'invalid', '1.5'):
+            with self.subTest(timeout=value):
+                result = self.run_parser(options=['-t', value])
+                self.assertEqual(result.returncode, os.EX_USAGE)
+                self.assertIn('-t requires a positive integer', result.stderr)
+                self.assertFalse(self.calls.exists())
+
+    def assert_child_reaped(self):
+        child = json.loads(Path(str(self.calls) + '.hung').read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child['pid'], 0)
+        if (child['config'] != ''):
+            self.assertFalse(Path(child['config']).exists())
+
+    def test_hung_probes_and_case_time_out(self):
+        for stage in ('yaml', 'vars', 'case'):
+            with self.subTest(stage=stage):
+                self.calls.unlink(missing_ok=True)
+                Path(str(self.calls) + '.hung').unlink(missing_ok=True)
+                result = self.run_parser(options=['-t', '1'], extra_env={'FIXTURE_HANG': stage})
+                self.assertEqual(result.returncode, os.EX_SOFTWARE, result.stdout + result.stderr)
+                self.assertIn('timed out after 1 seconds', result.stdout + result.stderr)
+                self.assertNotIn('PASS [ordinary]', result.stdout)
+                self.assert_child_reaped()
+
+    def test_kill_inside_the_limit_is_a_crash(self):
+        result = self.run_parser(extra_env={'FIXTURE_KILL': 'case'})
+        self.assertEqual(result.returncode, os.EX_SOFTWARE, result.stdout + result.stderr)
+        self.assertIn('crashed, exit status 137', result.stdout)
+        self.assertNotIn('timed out', result.stdout + result.stderr)
+
+    def test_timeout_without_the_gnu_options(self):
+        tools = self.work / 'tools'
+        tools.mkdir()
+        (tools / 'timeout').write_text('#!/bin/sh\nexit 1\n')
+        (tools / 'timeout').chmod(0o755)
+        result = self.run_parser(extra_env={'PATH': '%s:%s' %(tools, os.environ['PATH'])})
+        self.assertEqual(result.returncode, os.EX_UNAVAILABLE)
+        self.assertIn('timeout command', result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_timeout_does_not_pass_an_expected_rejection(self):
+        self.cases.write_text('@case ordinary\n@want err\n@match partial parser output\n@body\n@end\n')
+        result = self.run_parser(options=['-t', '1'], extra_env={'FIXTURE_HANG': 'case'})
+        self.assertEqual(result.returncode, os.EX_SOFTWARE, result.stdout + result.stderr)
+        self.assertIn('FAIL [ordinary]', result.stdout)
+        self.assertIn('timed out after 1 seconds', result.stdout)
+        self.assert_child_reaped()
+
+    def test_timeout_escalates_when_soft_stop_is_ignored(self):
+        result = self.run_parser(options=['-t', '1'],
+                                 extra_env={'FIXTURE_HANG': 'case', 'FIXTURE_IGNORE_USR1': 'true'})
+        self.assertEqual(result.returncode, os.EX_SOFTWARE, result.stdout + result.stderr)
+        self.assertIn('timed out after 1 seconds', result.stdout)
+        self.assert_child_reaped()
+
+    def test_signals_to_driver_reap_child(self):
+        for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum):
+                self.interrupt_run(signum, group=False)
+
+    def test_interrupt_ends_the_run(self):
+        self.interrupt_run(signal.SIGINT, group=True)
+
+    def interrupt_run(self, signum, group):
+        marker = Path(str(self.calls) + '.hung')
+        marker.unlink(missing_ok=True)
+        env = dict(os.environ, FIXTURE_CALLS=str(self.calls), FIXTURE_NO_OTEL='', FIXTURE_HANG='case')
+        process = subprocess.Popen(['/bin/sh', './run-parser.sh', '-k', '^ordinary$', str(self.executable)], cwd=self.work,
+                                   env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 5
+            while not marker.exists():
+                self.assertIsNone(process.poll())
+                self.assertLess(time.monotonic(), deadline, 'the case did not start')
+                time.sleep(0.01)
+            if group:
+                os.killpg(process.pid, signum)
+            else:
+                process.send_signal(signum)
+            output, errors = process.communicate(timeout=4)
+            self.assert_child_reaped()
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+        self.assertEqual(process.returncode, 70, output + errors)
+        self.assertIn('interrupted', errors)
+        self.assertNotIn('[ordinary]', output)
+        self.assertNotIn('PASS ', output)
+
+
+if (__name__ == '__main__'):
+    unittest.main()
