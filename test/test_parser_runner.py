@@ -67,6 +67,9 @@ if '-vv' in sys.argv:
         print('C++ version none', flush=True)
 else:
     stage = 'vars' if Path(config).name == '_probe-vars.cfg' else 'case'
+if ((stage == 'vars') and (os.environ.get('FIXTURE_NO_VARS') == 'true')):
+    print('invalid context storage type', flush=True)
+    sys.exit(1)
 if os.environ.get('FIXTURE_KILL') == stage:
     os.kill(os.getpid(), signal.SIGKILL)
 if os.environ.get('FIXTURE_HANG') == stage:
@@ -134,6 +137,64 @@ if os.environ.get('FIXTURE_HANG') == stage:
         self.cases.write_text('@case ordinary\n@want maybe\n@body\n@end\n')
         self.assert_generation_failure("invalid '@want' verdict 'maybe'")
 
+    def test_invalid_case_metadata(self):
+        for field, values in (('eol', ('clrf', '', 'lf ', 'crlf\t', 'nolf ')),
+                              ('tmpl', ('scpoe', '', 'scope ', 'instr ', 'group\t', 'whole ')),
+                              ('need', ('var', 'vars ', 'yaml\t', 'class ', ' '))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.cases.write_text('@case ordinary\n@%s %s\n@body\n@end\n' % (field, value))
+                    self.assert_generation_failure("case 'ordinary' has invalid '@%s' value '%s'" %
+                                                   (field, value))
+
+    def test_valid_templates_and_line_endings(self):
+        self.cases.write_text(
+            '@case scope\n@tmpl scope\n@body\n        span example root\n@end\n'
+            '@case instr\n@tmpl instr\n@eol crlf\n@body\n        span example root\n@end\n'
+            '@case group\n@tmpl group\n@eol nolf\n@body\n        span example root\n@end\n'
+            '@case whole\n@tmpl whole\n@eol lf\n@body\n[custom]\n@end\n')
+        result = self.run_parser('scope\\|instr\\|group\\|whole', options=['-X'])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS 4, FAIL 0, SKIP 0', result.stdout)
+        prefix = ('[parser]\n    otel-instrumentation parser-instr\n'
+                  '        config %s\n' % (self.parser / 'otel.yml'))
+        scope = ('    otel-scope parser-scope\n'
+                 '        span example root\n        otel-event on-frontend-http-request\n')
+        expected = {
+            'scope': prefix + '        scopes parser-scope\n\n' + scope,
+            'instr': (prefix + '        scopes parser-scope\n        span example root\n\n'
+                      '    otel-scope parser-scope\n        otel-event on-frontend-http-request\n'
+                      ).replace('\n', '\r\n'),
+            'group': (prefix + '        groups parser-group\n\n    otel-group parser-group\n'
+                      '        span example root\n\n    otel-scope parser-scope\n'
+                      '        otel-event on-frontend-http-request'),
+            'whole': '[custom]\n',
+        }
+        for name, text in expected.items():
+            with self.subTest(template=name):
+                self.assertEqual((self.work / '_logs' / ('_case-%s.cfg' % name)).read_bytes(),
+                                 text.encode())
+
+    def test_valid_prerequisites_select_skips(self):
+        self.cases.write_text(
+            '@case explicit-vars\n@need vars\n@body\n@YMLBAD@\n@end\n'
+            '@case explicit-yaml\n@need yaml\n@body\n@end\n'
+            '@case explicit-class\n@need class\n@body\n@end\n'
+            '@case inferred-vars\n@need \n@body\nuse-vars\n@end\n'
+            '@case inferred-yaml\n@body\n@YMLBAD@\n@end\n')
+        for no_vars in ('true', ''):
+            with self.subTest(no_vars=no_vars):
+                self.calls.unlink(missing_ok=True)
+                result = self.run_parser('explicit-\\|inferred-',
+                                         extra_env={'FIXTURE_NO_VARS': no_vars})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for name in ('explicit-vars', 'inferred-vars'):
+                    verdict = 'SKIP' if no_vars else 'PASS'
+                    self.assertIn('%s [%s]' % (verdict, name), result.stdout)
+                for name in ('explicit-yaml', 'explicit-class', 'inferred-yaml'):
+                    self.assertIn('SKIP [%s]' % name, result.stdout)
+                self.assertEqual(len(self.calls.read_text().splitlines()), 3 if no_vars else 5)
+
     def test_missing_filter_precedes_storage_probe(self):
         result = self.run_parser(missing_filter=True)
         self.assertEqual(result.returncode, 70)
@@ -170,7 +231,7 @@ if os.environ.get('FIXTURE_HANG') == stage:
             self.assertFalse(Path(child['config']).exists())
 
     def test_hung_probes_and_case_time_out(self):
-        for stage in ('yaml', 'vars', 'case'):
+        for stage in ('yaml', 'vars', 'class', 'case'):
             with self.subTest(stage=stage):
                 self.calls.unlink(missing_ok=True)
                 Path(str(self.calls) + '.hung').unlink(missing_ok=True)
