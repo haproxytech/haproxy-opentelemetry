@@ -17,15 +17,18 @@ import tempfile
 import time
 import unittest
 
+import runner_common
+
 
 TESTDIR = Path(__file__).resolve().parent
-WORKROOT = Path(tempfile.gettempdir()) / 'haproxy-otel-usability-checks'
+WORKROOT = Path(tempfile.gettempdir()) / ('haproxy-otel-usability-checks-%s' % os.geteuid())
 
 
 class ParserRunnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        WORKROOT.mkdir(parents=True, exist_ok=True)
+        with runner_common.private_directory(WORKROOT):
+            pass
         cls.test_lock = (WORKROOT / 'parser-runner.lock').open('w')
         cls.addClassCleanup(cls.test_lock.close)
         fcntl.flock(cls.test_lock, fcntl.LOCK_EX)
