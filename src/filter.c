@@ -574,10 +574,7 @@ static void flt_otel_ops_deinit(struct proxy *p, struct flt_conf *fconf)
 
 	/*
 	 * Save the OTel handles before flt_otel_conf_free() releases the
-	 * instrumentation structure that stores them.  Destroying the pools
-	 * before otelc_deinit() is safe: its teardown never invokes the ext
-	 * free callback, which serves only otelc_span and otelc_span_context
-	 * objects released at runtime.
+	 * instrumentation structure that stores them.
 	 */
 	if ((*conf)->instr != NULL) {
 		otel_ctx    = (*conf)->instr->ctx;
@@ -616,7 +613,6 @@ static void flt_otel_ops_deinit(struct proxy *p, struct flt_conf *fconf)
 
 	flt_otel_conf_free(conf);
 	OTELC_MEMINFO();
-	flt_otel_pool_destroy();
 	otelc_deinit(&otel_ctx, &otel_tracer, &otel_meter, &otel_logger);
 
 	OTELC_RETURN();

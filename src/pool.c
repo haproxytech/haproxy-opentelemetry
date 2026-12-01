@@ -173,7 +173,7 @@ int flt_otel_pool_init(void)
  *   This function takes no arguments.
  *
  * DESCRIPTION
- *   Destroys all memory pools used by the OTel filter.  Each pool is
+ *   Destroys the OTel memory pools during final process cleanup.  Each pool is
  *   destroyed only when the corresponding USE_POOL_OTEL_* macro is defined.
  *
  * RETURN VALUE
@@ -198,6 +198,8 @@ void flt_otel_pool_destroy(void)
 
 	OTELC_RETURN();
 }
+
+REGISTER_POST_DEINIT(flt_otel_pool_destroy);
 
 
 #ifdef DEBUG_OTEL
