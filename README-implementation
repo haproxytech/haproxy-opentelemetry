@@ -1502,15 +1502,15 @@ tree is freed, and only afterwards are the handles destroyed:
   ...
 
   flt_otel_conf_free(conf);
-  flt_otel_pool_destroy();
   otelc_deinit(&otel_ctx, &otel_tracer, &otel_meter, &otel_logger);
 
 Saving the handles into locals first avoids dereferencing the already-freed
-instr structure.  Destroying the memory pools before otelc_deinit() is safe:
-its teardown never invokes the ext free callback, which serves only otelc_span
-and otelc_span_context objects released at runtime.  The otelc_deinit() call
-then flushes any pending spans, metric data and log records to the configured
-exporters and releases the SDK resources.
+instr structure.  The otelc_deinit() call flushes any pending spans, metrics
+and logs to the configured exporters and releases SDK resources.
+
+The memory pools belong to the process and remain available when a proxy is
+removed at runtime.  HAProxy calls flt_otel_pool_destroy() at process shutdown,
+after all proxy configurations and SDK handles have been released.
 
 The early flush bounds the shutdown time: each handle destruction inside
 otelc_deinit() runs a blocking flush of its own, so with the buffers already

@@ -53,8 +53,8 @@ Filter lifecycle callbacks and helpers registered in flt_otel_ops.
       Filter deinit callback (flt_ops.deinit).  Saves the context, tracer, meter
       and logger handles and force-flushes them within one shared budget (with
       'option noflush' it sets a zero flush budget instead, dropping the
-      buffered telemetry), frees the configuration and the memory pools, then
-      destroys the saved handles via otelc_deinit().
+      buffered telemetry), frees the configuration, then destroys the saved
+      handles via otelc_deinit().
 
   flt_otel_ops_check
       Filter check callback (flt_ops.check).  Validates the parsed
@@ -1066,8 +1066,8 @@ Memory pool and trash buffer helpers.
       created only when the corresponding USE_POOL_OTEL_* macro is defined.
 
   flt_otel_pool_destroy
-      Destroys all memory pools used by the OTel filter.  Each pool is destroyed
-      only when the corresponding USE_POOL_OTEL_* macro is defined.
+      Destroys the OTel memory pools during final process cleanup.  Each pool
+      is destroyed only when the corresponding USE_POOL_OTEL_* macro is defined.
 
   flt_otel_pool_info [D]
       Logs the sizes of all registered HAProxy memory pools used by the OTel
