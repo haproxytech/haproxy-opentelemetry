@@ -29,6 +29,7 @@ rest of the directory:
 | [`run-class.sh`](run-class.sh) | Starts the `class` scenario once the build carries a filter class |
 | `run-parser.sh` | Runs the parser cases and the coverage reports |
 | [`run-backend.py`](run-backend.py) | Checks the filter class CLI and `add backend` with and without `insecure-fork-wanted` |
+| [`run-backend-name.py`](run-backend-name.py) | Checks backend names and callback lifetime with legacy and class declarations |
 | [`run-trace.sh`](run-trace.sh) | Runs the `trace` scenario with the native trace source started |
 | `test-speed.sh` | Runs the benchmark for one scenario or for all of them |
 | `copy-yml.sh` | Rewrites a template `otel.yml` for one scenario |
@@ -133,6 +134,20 @@ runtime 'add backend' command and a libc that provides RLIMIT_NPROC.  It uses
 private Unix sockets, opens no TCP listener and needs no collector or origin
 server.  The configuration, the CLI commands, the expected results and saved
 logs are in [README-backend](README-backend).
+
+### Backend-name fetch test
+
+The backend-name runner checks callback lifetime and backend identity with HTTP
+and TCP traffic, concurrent requests and multiple OTel filters.  It needs a real
+wrapper and a HAProxy build with thread support, and returns EX_UNAVAILABLE (69)
+for an executable built on the stand-in of [`dummy/`](../dummy/).  It always
+exercises legacy declarations and also uses class declarations when available.
+
+```
+% ./run-backend-name.py ../../haproxy/haproxy
+```
+
+Its 'chroot /' fixture is for testing only, not a deployment recommendation.
 
 ### What tracing costs
 
