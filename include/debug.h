@@ -3,7 +3,7 @@
 #ifndef _OTEL_DEBUG_H_
 #define _OTEL_DEBUG_H_
 
-#ifdef DEBUG_FULL
+#if defined(DEBUG_FULL) && !defined(DEBUG_OTEL)
 #  define DEBUG_OTEL
 #endif
 
