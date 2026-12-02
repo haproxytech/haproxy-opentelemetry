@@ -141,9 +141,11 @@ struct otelc_text_map *flt_otel_http_headers_get(struct channel *chn, const char
 			 * length key is read as a NUL terminated string.
 			 * HTX holds the header name in lower case, the
 			 * configured prefix may carry upper case, so the
-			 * two are compared without regard to case.
+			 * two are compared without regard to case.  The character
+			 * after the prefix must be the separator that is stripped.
 			 */
-			if (((prefix_len == 0) && (n.len > 0)) || ((n.len > prefix_len) && (strncasecmp(n.ptr, prefix, len) == 0))) {
+			if (((prefix_len == 0) && (n.len > 0)) ||
+			    ((n.len > prefix_len) && (n.ptr[len] == '-') && (strncasecmp(n.ptr, prefix, len) == 0))) {
 				if (retptr == NULL) {
 					retptr = OTELC_TEXT_MAP_NEW(NULL, 8);
 					if (retptr == NULL) {
