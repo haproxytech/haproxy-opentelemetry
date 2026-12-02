@@ -355,7 +355,7 @@ bool flt_otel_is_disabled(const struct filter *f FLT_OTEL_DBG_ARGS(, int event))
  *   flt_otel_return_int - error handler for int-returning callbacks
  *
  * SYNOPSIS
- *   static int flt_otel_return_int(const struct filter *f, char **err, int retval)
+ *   int flt_otel_return_int(const struct filter *f, char **err, int retval)
  *
  * ARGUMENTS
  *   f      - the filter instance
@@ -375,7 +375,7 @@ bool flt_otel_is_disabled(const struct filter *f FLT_OTEL_DBG_ARGS(, int event))
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK if an error was handled, or the original <retval>.
  */
-static int flt_otel_return_int(const struct filter *f, char **err, int retval)
+int flt_otel_return_int(const struct filter *f, char **err, int retval)
 {
 	struct flt_otel_runtime_context *rt_ctx = f->ctx;
 	struct flt_otel_conf            *conf   = FLT_OTEL_CONF(f);

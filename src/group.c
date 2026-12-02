@@ -28,7 +28,7 @@ const struct flt_otel_group_data flt_otel_group_data[] = { FLT_OTEL_GROUP_DEFINE
  *   Retrieves the filter and group configuration from the rule, selecting the
  *   current proxy's binding for a shared defaults action.  Finds the filter on
  *   the stream and runs the group's scopes unless it is disabled or unattached.
- *   Scope errors are logged without stopping the remaining scopes.
+ *   Scope errors use the instance's common soft/hard error handling.
  *
  * RETURN VALUE
  *   Returns ACT_RET_CONT.
@@ -160,12 +160,10 @@ static enum act_return flt_otel_group_action(struct act_rule *rule, struct proxy
 	/* Execute each scope defined in this group. */
 	list_for_each_entry(ph_scope, &(conf_group->ph_scopes), list) {
 		rc = flt_otel_scope_run(s, rt_ctx->filter, (flt_otel_group_data[i].smp_opt_dir == SMP_OPT_DIR_REQ) ? &(s->req) : &(s->res), ph_scope->ptr, NULL, NULL, flt_otel_group_data[i].smp_opt_dir, &err);
-		if ((rc == FLT_OTEL_RET_ERROR) && (opts & ACT_OPT_FINAL))
-			FLT_OTEL_LOG_LIM(LOG_ERR, FLT_OTEL_LOG_LATCH_ERR, counters, FLT_OTEL_ACTION_GROUP ": scope '%s' failed in group '%s'", ph_scope->id, conf_group->id);
 		if ((rc == FLT_OTEL_RET_ERROR) || (err != NULL))
 			FLT_OTEL_TRACE_STATE("group scope failed", FLT_OTEL_EV_SCOPE | FLT_OTEL_EV_ERROR, s, fconf, ph_scope->ptr);
 
-		OTELC_SFREE_CLEAR(err);
+		(void)flt_otel_return_int(rt_ctx->filter, &err, rc);
 	}
 
 	FLT_OTEL_TRACE_STATE("group action completed", FLT_OTEL_EV_ACTION, s, fconf, NULL, conf_group->id);
