@@ -51,10 +51,10 @@ Filter lifecycle callbacks and helpers registered in flt_otel_ops.
 
   flt_otel_ops_deinit
       Filter deinit callback (flt_ops.deinit).  Saves the context, tracer, meter
-      and logger handles and force-flushes them within one shared budget (with
-      'option noflush' it sets a zero flush budget instead, dropping the
-      buffered telemetry), frees the configuration, then destroys the saved
-      handles via otelc_deinit().
+      and logger handles.  Force-flushes the signal handles within one shared
+      budget unless 'option noflush' is set.  Sets each handle's flush timeout
+      to zero before freeing the configuration, then destroys the saved handles
+      via otelc_deinit() without another flush.
 
   flt_otel_ops_check
       Filter check callback (flt_ops.check).  Validates the parsed
