@@ -154,6 +154,10 @@ its command-line equivalent '-dI' would allow the creation, but avoid both: they
 turn the protection off, so a compromised worker could start new threads and
 processes.
 
+README-filters describes the filter API differences, the runtime creation limits
+and how a startup frontend instruments dynamically created backends while the
+thread and process protection stays on.
+
 The class exists from HAProxy 3.5 on.  An earlier HAProxy has no 'filter-config'
 keyword at all, so the legacy 'filter opentelemetry' line is what every version
 from 3.2 on accepts, and it keeps working on 3.5 and later as well.

@@ -341,6 +341,10 @@ its command-line equivalent '-dI' would allow the creation, but avoid both: they
 turn the protection off, so a compromised worker could start new threads and
 processes.
 
+README-filters describes the filter API differences, the runtime creation limits
+and how a startup frontend instruments dynamically created backends while the
+thread and process protection stays on.
+
 An optional section name after the file path selects the top-level OTel scope
 to use; it defaults to the filter id, so several filters may share one scope.
 Each of 'id' and 'config' stands once on the line, and at most one name follows

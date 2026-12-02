@@ -1,0 +1,223 @@
+OTel filters and dynamic backend creation
+=========================================
+
+If backends are created at runtime, declare the OTel filter on a frontend at
+startup.  That filter sees every stream the frontend sends to the new backends,
+so no SDK pipeline has to start at runtime and the wrapper and filter code need
+no change.
+
+1. Security requirement
+-----------------------
+
+Once startup is over, HAProxy stops its workers from creating new threads and
+processes.  Keep that protection: avoid both 'insecure-fork-wanted' and its
+command-line equivalent '-dI'.  Either one lets a compromised worker start new
+threads and processes, which is too high a price for creating OTel filters at
+runtime.  For the same reason, keep the filter's runtime creation check, do not
+hold on to extra privileges to get around it, and leave the deployment's chroot
+and filesystem restrictions as they are.
+
+2. Legacy filter API
+--------------------
+
+Every HAProxy version this addon supports, 3.2 and later, accepts the legacy
+declaration in a frontend, listen or backend section:
+
+    frontend incoming
+        filter opentelemetry id frontend-otel config /etc/haproxy/otel.cfg
+
+The filter id selects the top-level section of the OTel configuration file,
+unless a section name follows the path.  If the id is missing, the addon uses
+'otel-filter' and reports a warning.  The 'otel-instrumentation' section names
+the separate SDK YAML file.  HAProxy rejects the legacy declaration in defaults
+sections.
+
+During startup the filter creates its SDK providers, and it starts them before
+HAProxy restricts new threads.  Whether this API or the class API below is used
+makes no difference to that restriction.
+
+3. Filter classes in HAProxy 3.5
+--------------------------------
+
+HAProxy 3.5 and later also accept the 'otel' filter class.  Its declaration uses
+the 'filter-config' directive and requires an instance id:
+
+    frontend incoming
+        filter-config otel id frontend-otel enabled config /etc/haproxy/otel.cfg
+
+Without 'enabled' after the id, the instance stays disabled.  HAProxy still
+parses, checks and initializes it, SDK startup included, but attaches it to no
+stream.  The 'filter-enable' and 'filter-disable' directives set that state, and
+'filter-sequence' sets the filter order.  On the CLI, 'show filter classes'
+lists the classes and 'show filter instances' the instances of a proxy.  The
+class state has nothing to do with the addon's own 'option disabled' setting or
+its 'flt-otel enable' command.
+
+Class declarations may sit in a named defaults section; HAProxy rejects them in
+an anonymous one.  A defaults section that holds filter directives serves either
+frontends or backends, never a mix of both, and HAProxy does not let listen
+sections or other defaults sections inherit from it.  It also rejects a proxy
+that mixes the legacy declaration with 'filter-*' directives, inherited ones
+included.
+
+For runtime creation, the relevant change is that 'add backend' copies OTel
+class instances from named defaults, and the new backend then initializes its
+own copies.  The class API adds no SDK thread pool and does not lift HAProxy's
+thread restriction.
+
+4. Where runtime creation fails
+-------------------------------
+
+Once its threads have started, a HAProxy worker sets its RLIMIT_NPROC soft and
+hard limits to zero, unless the global section sets 'insecure-fork-wanted'.  On
+Linux, an unprivileged worker then fails to create threads or processes.  The
+limit covers the whole process, so the threads the SDK already runs are bound by
+it too.
+
+An OTel pipeline may need background threads for batch span and log processing,
+periodic metric collection and exporter work, so creating one after that point
+may fail.  Running its initialization on an existing thread does not help, since
+the pipeline still starts threads of its own.
+
+In builds with RLIMIT_NPROC, the OTel class parser therefore rejects runtime
+creation in a protected worker, before it initializes any SDK provider.  An
+'add backend' from defaults holding an OTel instance fails even when another
+backend already uses the same configuration, when the instance is disabled, or
+when the configuration looks threadless.  The error message points to this guide
+and tells the operator to declare OTel at startup or to instrument a startup
+frontend.
+
+Two filters that load the same configuration do not share providers.  Every
+initialized instance has its own context, SDK providers and background work,
+even while collection is disabled.  The start-once check only keeps the HAProxy
+threads from starting the providers of one filter more than once.
+
+5. Recommended placement for dynamic backends
+---------------------------------------------
+
+Put the OTel declaration on a permanent frontend and keep it out of the named
+defaults that dynamic backends use.  The global security settings and the admin
+socket configuration stay as they are.  The example below assumes that the OTel
+configuration file contains a 'frontend-otel' section:
+
+    defaults dynamic-backends
+        mode http
+        timeout connect 5s
+        timeout client 30s
+        timeout server 30s
+
+    frontend incoming from dynamic-backends
+        bind :8080
+        filter-config otel id frontend-otel enabled config /etc/haproxy/otel.cfg
+        default_backend initial
+
+    backend initial from dynamic-backends
+        server origin 127.0.0.1:8000
+
+With HAProxy 3.2 to 3.4, use the legacy filter line from section 2 instead.
+
+The defaults section holds no OTel filter and no backend-local 'otel-group'
+action that would need one, so a runtime backend inherits its settings without
+creating OTel instances or SDK threads.  On a HAProxy version that supports
+runtime backends, an admin CLI session creates and prepares one:
+
+    add backend service-b from dynamic-backends
+    add server service-b/origin 127.0.0.1:8001
+    enable server service-b/origin
+    publish backend service-b
+
+Publishing a backend does not route traffic to it.  Change the deployment's
+routing so that the instrumented frontend selects the new backend; until then,
+'default_backend initial' keeps sending traffic to the startup backend.
+
+While an 'on-backend-set' scope runs, the 'otel.backend_name' fetch returns the
+name of the backend being assigned.  It works in HTTP and TCP mode, with either
+declaration API, and takes no arguments.  Outside that callback, or on a stream
+without an OTel filter, it returns no sample.  At this event 'be_name' still
+names the frontend, because HAProxy updates the stream's backend only after the
+callback; at later events, 'be_name' is the right fetch.  'otel.backend_name'
+leaves HAProxy's stream state unchanged.
+
+To export the backend as soon as it is selected, add this scope to the OTel file
+and name 'selected-backend' on the instrumentation's 'scopes' line:
+
+    otel-scope selected-backend
+        span "Selected backend" root
+            attribute "haproxy.backend" otel.backend_name
+        finish "Selected backend"
+        otel-event on-backend-set
+
+A filter declared on a frontend only is found in test/fe/haproxy.cfg, and its
+OTel configuration, test/fe/otel.cfg, traces backend requests, server sessions
+and responses.  It uses the legacy declaration; a class declaration runs these
+event scopes in the same way.
+
+TCP-mode proxies follow the event rules in README-configuration: an analyzer
+event fires only when the proxy's own rules schedule that analyzer.  Placing the
+filter on a frontend does not change that, nor does it bring HTTP events to TCP
+streams.
+
+6. Start initialized, enable collection later
+---------------------------------------------
+
+To defer collection, keep the 'enabled' keyword on the class declaration and set
+'option disabled' in the 'otel-instrumentation' section instead.  The SDK starts
+with HAProxy, but the addon attaches the filter to no new stream until the admin
+CLI turns it on:
+
+    flt-otel enable @frontend-otel
+
+'flt-otel disable @frontend-otel' stops the attachment to new streams again.
+Both commands only flip an addon flag.  They leave the class state and the SDK
+configuration alone, start or stop no provider and create no filter.  Streams
+that already carry the filter keep their state.  'flt-otel enable' also does not
+turn on a class instance declared without 'enabled'.
+
+7. Limits of the current implementation
+---------------------------------------
+
+This arrangement covers traffic through the instrumented frontends, including
+traffic routed to backends created later, but installs no OTel filter on those
+backends.  Backend or server attributes tell their telemetry apart within the
+SDK pipeline of the frontend.
+
+Exporter endpoints, resources, processors, readers and instrumentation scope
+settings keep the values loaded at startup.  A new SDK configuration or a new
+independent filter instance needs a reload, and runtime backends and servers
+that should survive it belong in the deployment's persistent configuration.
+
+Exporters run under the thread restriction for the whole life of the worker.
+For OTLP/HTTP exporters, leave 'background_thread_wait_for' at its default of
+zero, so that their background threads do not exit on an idle timeout and need a
+replacement.  This setting does not cover the other transports, which may start
+threads later.
+
+An OTel instance created at runtime reads its configuration files after HAProxy
+has entered its chroot.  The backend test sets 'chroot /' to keep its fixture
+files readable, which suits a test but not production.  Filter-free runtime
+backends read no OTel configuration file.
+
+8. Changes that are not configuration options
+---------------------------------------------
+
+Sharing SDK providers between filters would take changes to the way the filter
+handles their ownership, lifetime, flush policy and statistics.  It would also
+help only those filters whose configuration matches one loaded at startup.  The
+current filter shares none.
+
+The wrapper offers no thread pool created at startup.  The SDK batch processors,
+the periodic metric reader and the transport components own their threads, so a
+common pool would mean replacing or adapting those components and checking their
+transport dependencies.  Running their current constructors on a pool thread
+solves nothing.
+
+Related documentation
+---------------------
+
+  README-configuration      Declaration syntax, event timing and CLI controls
+  README-implementation     Filter initialization and runtime parser checks
+  test/README-backend       Runtime inheritance and rejection test
+  test/README-class         Class declarations and disabled instances
+  test/fe/haproxy.cfg       Frontend filter placement
+  test/fe/otel.cfg          Backend processing observed by a frontend filter
+  test/run-backend-name.py  Backend-name fetch and callback lifetime checks

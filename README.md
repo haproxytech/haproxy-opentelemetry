@@ -231,6 +231,10 @@ Either one disables HAProxy's protection against new threads and processes and
 so reduces the security of the HAProxy process: a compromised worker could then
 start new threads and processes.
 
+See [README-filters](README-filters) for the filter API differences, runtime
+creation limits and frontend instrumentation of dynamically created backends
+without disabling the thread and process protection.
+
 #### OTel configuration file structure
 
 The OTel configuration file contains the following section types:

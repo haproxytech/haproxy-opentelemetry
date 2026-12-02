@@ -188,7 +188,9 @@ for the section types:
   otel-scope             ->  flt_otel_parse_cfg_scope()
 
 Runtime creation is rejected before SDK providers are allocated if a worker
-restricts new threads through RLIMIT_NPROC.  Startup parsing is unchanged.
+restricts new threads through RLIMIT_NPROC.  Startup parsing is unchanged.  The
+diagnostic points to README-filters and recommends startup declaration or a
+startup frontend.
 
 After each section is fully parsed, a post-parse function validates the section
 (e.g., flt_otel_post_parse_cfg_scope() checks that context injection is only
