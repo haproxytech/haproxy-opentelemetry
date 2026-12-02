@@ -60,6 +60,9 @@ extern struct flt_ops  flt_otel_ops;
 /* Check whether the OTel filter is disabled for a stream. */
 bool flt_otel_is_disabled(const struct filter *f FLT_OTEL_DBG_ARGS(, int event));
 
+/* Handle a callback error and apply the instance's soft/hard error mode. */
+int  flt_otel_return_int(const struct filter *f, char **err, int retval);
+
 /* Validate a scope's fetches and conditions against a processing point. */
 int  flt_otel_check_scope_loc(const struct flt_otel_conf *conf, const struct flt_otel_conf_scope *conf_scope, const struct proxy *p, uint where, const char *trigger);
 
