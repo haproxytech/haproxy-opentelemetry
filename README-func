@@ -143,8 +143,9 @@ Filter lifecycle callbacks and helpers registered in flt_otel_ops.
       argument is NULL.  HAProxy runs it for the frontend filters alone.
 
   flt_otel_ops_stream_set_backend
-      Stream set-backend callback (flt_ops.stream_set_backend).  Fires the
-      on-backend-set event when a backend is assigned to the stream.
+      Stream set-backend callback (flt_ops.stream_set_backend).  Exposes the
+      selected backend to otel.backend_name while firing the on-backend-set
+      event, then clears that stream-local callback state.
 
   flt_otel_ops_stream_stop
       Stream stop callback (flt_ops.stream_stop).  Fires the
@@ -1054,6 +1055,11 @@ HAProxy sample fetches exposing OTel runtime state to ACLs and rules.
   smp_fetch_otel_bytes
       Reports the raw payload byte count accounted on the stream.  Backs the
       "otel.bytes_in" and "otel.bytes_out" sample fetches.
+
+  smp_fetch_otel_backend_name
+      Reports the callback's selected backend name during on-backend-set scopes,
+      with no sample outside that callback.  Backs the 'otel.backend_name' fetch
+      without copying the name or changing HAProxy's stream backend.
 
 
 src/pool.c

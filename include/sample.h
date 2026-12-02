@@ -6,6 +6,7 @@
 #define FLT_OTEL_FETCH_CONTEXT     "otel.context"
 #define FLT_OTEL_FETCH_BYTES_IN    "otel.bytes_in"
 #define FLT_OTEL_FETCH_BYTES_OUT   "otel.bytes_out"
+#define FLT_OTEL_FETCH_BACKEND_NAME "otel.backend_name"
 
 #endif /* _OTEL_SAMPLE_H_ */
 

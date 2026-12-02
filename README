@@ -1939,6 +1939,16 @@ on-client-session-end or on-server-session-end -- where they hold the final
 connection totals.  They are populated in TCP mode; on an HTTP proxy they read
 0, because an HTX buffer carries protocol framing rather than raw payload.
 
+The backend name supplied to an OTel backend-assignment callback is available
+through this fetch, with either filter declaration API from HAProxy 3.2 onward:
+
+  otel.backend_name : string
+
+Read the name in 'on-backend-set' scopes and their ACL conditions, in HTTP or
+TCP mode.  It identifies the selected backend before HAProxy updates the stream
+backend read by 'be_name'.  Outside the callback, or without an attached OTel
+filter, the fetch produces no sample.  Use 'be_name' at later events.
+
 
 5. Examples
 ------------

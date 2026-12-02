@@ -2379,16 +2379,17 @@ static int flt_otel_ops_stream_start(struct stream *s, struct filter *f)
  * DESCRIPTION
  *   It is called when a backend is set for a stream.  This callback will be
  *   called for all filters attached to a stream (frontend and backend), even
- *   when the frontend and the backend are the same proxy.  It fires the
- *   on-backend-set event.
+ *   when the frontend and the backend are the same proxy.  It exposes the
+ *   selected backend to otel.backend_name while on-backend-set scopes run.
  *
  * RETURN VALUE
  *   Returns a negative value if an error occurs, any other value otherwise.
  */
 static int flt_otel_ops_stream_set_backend(struct stream *s, struct filter *f, struct proxy *be)
 {
-	char *err = NULL;
-	int   retval = FLT_OTEL_RET_OK;
+	struct flt_otel_runtime_context *rt_ctx = FLT_OTEL_RT_CTX(f->ctx);
+	char                            *err = NULL;
+	int                              retval = FLT_OTEL_RET_OK;
 
 	OTELC_FUNC("%p, %p, %p", s, f, be);
 
@@ -2397,7 +2398,9 @@ static int flt_otel_ops_stream_set_backend(struct stream *s, struct filter *f, s
 
 	OTELC_DBG(DEBUG, "backend '%s'", be->id);
 
+	rt_ctx->event_backend = be;
 	(void)flt_otel_event_run(s, f, &(s->req), FLT_OTEL_EVENT__BACKEND_SET, &err);
+	rt_ctx->event_backend = NULL;
 
 	OTELC_RETURN_INT(flt_otel_return_int(f, &err, retval));
 }
