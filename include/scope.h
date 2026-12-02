@@ -120,6 +120,7 @@ struct flt_otel_scope_context {
 struct flt_otel_runtime_context {
 	struct stream *stream;        /* The stream to which the filter is attached. */
 	struct filter *filter;        /* The OpenTelemetry filter. */
+	struct proxy  *event_backend; /* Backend being assigned during on-backend-set, or NULL. */
 	char           uuid[40];      /* Randomly generated UUID. */
 	bool           flag_harderr;  /* [0 1] */
 	bool           flag_disabled; /* [0 1] */

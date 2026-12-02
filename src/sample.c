@@ -118,11 +118,65 @@ static int smp_fetch_otel_bytes(const struct arg *args, struct sample *smp, cons
 }
 
 
+/***
+ * NAME
+ *   smp_fetch_otel_backend_name - 'otel.backend_name' sample fetch
+ *
+ * SYNOPSIS
+ *   static int smp_fetch_otel_backend_name(const struct arg *args, struct sample *smp, const char *kw, void *private)
+ *
+ * ARGUMENTS
+ *   args    - the fetch arguments (none)
+ *   smp     - the sample to fill in
+ *   kw      - the fetch keyword
+ *   private - unused
+ *
+ * DESCRIPTION
+ *   Reads the backend supplied to the on-backend-set callback from the active
+ *   filter's stream-local context.  Other attached filters are skipped.  The
+ *   name is not copied, and HAProxy's stream backend is not changed.  No sample
+ *   is returned outside the callback or without an attached OTel filter.
+ *
+ * RETURN VALUE
+ *   Returns 1 with the backend name, or 0 outside backend assignment.
+ */
+static int smp_fetch_otel_backend_name(const struct arg *args, struct sample *smp, const char *kw, void *private)
+{
+	struct stream                   *s = smp->strm;
+	struct filter                   *filter;
+	struct flt_otel_runtime_context *rt_ctx;
+
+	OTELC_FUNC("%p, %p, \"%s\", %p", args, smp, OTELC_STR_ARG(kw), private);
+
+	if (s == NULL)
+		OTELC_RETURN_INT(0);
+
+	list_for_each_entry(filter, &(strm_flt(s)->filters), list) {
+		if (FLT_OPS(filter) != &flt_otel_ops)
+			continue;
+
+		rt_ctx = FLT_OTEL_RT_CTX(filter->ctx);
+		if (rt_ctx->event_backend == NULL)
+			continue;
+
+		smp->data.type       = SMP_T_STR;
+		smp->flags           = SMP_F_CONST | SMP_F_VOL_TEST;
+		smp->data.u.str.area = (char *)(rt_ctx->event_backend->id);
+		smp->data.u.str.data = strlen(smp->data.u.str.area);
+
+		OTELC_RETURN_INT(1);
+	}
+
+	OTELC_RETURN_INT(0);
+}
+
+
 /* The OTel filter sample fetches, registered at startup via INITCALL. */
 static struct sample_fetch_kw_list smp_kws = { ILH, {
 	{ FLT_OTEL_FETCH_CONTEXT,   flt_otel_fetch_context, ARG1(1,STR), NULL, SMP_T_BOOL, SMP_USE_L4CLI },
 	{ FLT_OTEL_FETCH_BYTES_IN,  smp_fetch_otel_bytes,   0,           NULL, SMP_T_SINT, SMP_USE_L4CLI },
 	{ FLT_OTEL_FETCH_BYTES_OUT, smp_fetch_otel_bytes,   0,           NULL, SMP_T_SINT, SMP_USE_L4CLI },
+	{ FLT_OTEL_FETCH_BACKEND_NAME, smp_fetch_otel_backend_name, 0,   NULL, SMP_T_STR,  SMP_USE_L4CLI },
 	{ /* END */ },
 }};
 
