@@ -586,20 +586,10 @@ static void flt_otel_ops_deinit(struct proxy *p, struct flt_conf *fconf)
 
 	/*
 	 * Each handle is destroyed with a blocking flush of its own, so they
-	 * are flushed here first, sharing one budget.  An exporter that cannot
-	 * be reached then delays the shutdown by that budget instead of by the
-	 * sum of the timeouts the destruction would use.  With 'option noflush'
-	 * the flushes are skipped and a zero budget is set instead, so the
-	 * destruction drops the buffered telemetry without waiting.
+	 * are flushed here first, sharing one budget.  With 'option noflush'
+	 * the flushes are skipped and the buffered telemetry is dropped.
 	 */
-	if (flag_noflush) {
-		if (otel_tracer != NULL)
-			(void)OTELC_OPS(otel_tracer, set_flush_timeout, 0);
-		if (otel_meter != NULL)
-			(void)OTELC_OPS(otel_meter, set_flush_timeout, 0);
-		if (otel_logger != NULL)
-			(void)OTELC_OPS(otel_logger, set_flush_timeout, 0);
-	} else {
+	if (!flag_noflush) {
 		(void)clock_gettime(CLOCK_MONOTONIC, &ts_deadline);
 		ts_deadline.tv_sec += FLT_OTEL_FLUSH_DEINIT_S;
 
@@ -610,6 +600,18 @@ static void flt_otel_ops_deinit(struct proxy *p, struct flt_conf *fconf)
 		if ((otel_logger != NULL) && (flt_otel_flush_budget(&ts_deadline, &timeout) == 1))
 			(void)OTELC_OPS(otel_logger, force_flush, &timeout);
 	}
+
+	/*
+	 * A handle destructor flushes again with its own timeout.  Set that
+	 * timeout to zero so a failed or exhausted shared flush cannot start
+	 * another full wait for every signal.
+	 */
+	if (otel_tracer != NULL)
+		(void)OTELC_OPS(otel_tracer, set_flush_timeout, 0);
+	if (otel_meter != NULL)
+		(void)OTELC_OPS(otel_meter, set_flush_timeout, 0);
+	if (otel_logger != NULL)
+		(void)OTELC_OPS(otel_logger, set_flush_timeout, 0);
 
 	flt_otel_conf_free(conf);
 	OTELC_MEMINFO();
