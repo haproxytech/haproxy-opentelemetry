@@ -17,6 +17,13 @@ OTEL_DEBUG_EXT =
 OTEL_PKGSTAT   =
 OTELC_WRAPPER  = opentelemetry-c-wrapper
 
+# DEBUG_FULL enables the addon's debug ABI too, so it must select the debug
+# wrapper even when OTEL_DEBUG was not set explicitly.
+# Check the HAProxy compiler flag variables used to pass definitions.
+ifneq ($(filter -DDEBUG_FULL -DDEBUG_FULL=%,$(subst -D ,-D,$(DEBUG) $(DEFINE) $(SILENT_DEFINE) $(CFLAGS))),)
+override OTEL_DEBUG = 1
+endif
+
 ifneq ($(OTEL_DEBUG:0=),)
 OTEL_DEBUG_EXT = _dbg
 OTEL_DEFINE    = -DDEBUG_OTEL
