@@ -675,11 +675,12 @@ and the keyword parser via INITCALL1 (parser.c).
       flt_otel_ops_init(), not here.
 
   flt_otel_ops_deinit():
-    - Force-flushes the tracer, meter and logger within one shared
-      budget, or sets a zero flush budget instead under 'option noflush'.
-    - Destroys the tracer, meter and logger.
+    - Force-flushes the tracer, meter and logger within one shared budget unless
+      'option noflush' is set.
+    - Sets each handle's flush timeout to zero so destruction skips another
+      flush.
     - Frees the entire configuration tree.
-    - Calls otelc_deinit() to shut down the wrapper library.
+    - Destroys the saved handles via otelc_deinit() without another flush.
 
 5.2  Stream-Level Callbacks
 
@@ -1485,38 +1486,51 @@ FLT_OTEL_ALERT.
 
 18.3  Context, Tracer, Meter and Logger Shutdown
 
-At proxy deinit (flt_otel_ops_deinit, filter.c), the context, tracer,
-meter and logger handles are first saved into local variables and
-force-flushed (or, under 'option noflush', given a zero flush budget so
-the destruction drops the buffered telemetry), then the configuration
-tree is freed, and only afterwards are the handles destroyed:
+At proxy deinit (flt_otel_ops_deinit, filter.c), the context, tracer, meter and
+logger handles are first saved into local variables.  The signal handles are
+force-flushed unless 'option noflush' is set, then given a zero flush timeout
+before the configuration is freed and the saved handles are destroyed:
 
   otel_ctx    = (*conf)->instr->ctx;
   otel_tracer = (*conf)->instr->tracer;
   otel_meter  = (*conf)->instr->meter;
   otel_logger = (*conf)->instr->logger;
+  flag_noflush = _HA_ATOMIC_LOAD(&((*conf)->instr->flag_noflush));
 
-  /* tracer, meter and logger: force_flush sharing one deadline. */
-  if ((otel_tracer != NULL) && (flt_otel_flush_budget(&ts_deadline, &timeout) == 1))
-      (void)OTELC_OPS(otel_tracer, force_flush, &timeout);
-  ...
+  if (!flag_noflush) {
+      (void)clock_gettime(CLOCK_MONOTONIC, &ts_deadline);
+      ts_deadline.tv_sec += FLT_OTEL_FLUSH_DEINIT_S;
+
+      if ((otel_tracer != NULL) && (flt_otel_flush_budget(&ts_deadline, &timeout) == 1))
+          (void)OTELC_OPS(otel_tracer, force_flush, &timeout);
+      if ((otel_meter != NULL) && (flt_otel_flush_budget(&ts_deadline, &timeout) == 1))
+          (void)OTELC_OPS(otel_meter, force_flush, &timeout);
+      if ((otel_logger != NULL) && (flt_otel_flush_budget(&ts_deadline, &timeout) == 1))
+          (void)OTELC_OPS(otel_logger, force_flush, &timeout);
+  }
+
+  if (otel_tracer != NULL)
+      (void)OTELC_OPS(otel_tracer, set_flush_timeout, 0);
+  if (otel_meter != NULL)
+      (void)OTELC_OPS(otel_meter, set_flush_timeout, 0);
+  if (otel_logger != NULL)
+      (void)OTELC_OPS(otel_logger, set_flush_timeout, 0);
 
   flt_otel_conf_free(conf);
   otelc_deinit(&otel_ctx, &otel_tracer, &otel_meter, &otel_logger);
 
 Saving the handles into locals first avoids dereferencing the already-freed
-instr structure.  The otelc_deinit() call flushes any pending spans, metrics
-and logs to the configured exporters and releases SDK resources.
+instr structure.  The otelc_deinit() call releases the SDK resources without
+flushing pending spans, metrics or logs again.
 
 The memory pools belong to the process and remain available when a proxy is
 removed at runtime.  HAProxy calls flt_otel_pool_destroy() at process shutdown,
 after all proxy configurations and SDK handles have been released.
 
-The early flush bounds the shutdown time: each handle destruction inside
-otelc_deinit() runs a blocking flush of its own, so with the buffers already
-drained under the shared FLT_OTEL_FLUSH_DEINIT_S budget, an exporter that
-cannot be reached delays the stop by that budget instead of by the sum of the
-destruction timeouts.
+The explicit force-flush calls share a deadline set by FLT_OTEL_FLUSH_DEINIT_S.
+Setting each handle's flush timeout to zero prevents destruction from starting
+another wait after that budget is exhausted or an exporter fails.  With 'option
+noflush', the explicit flushes are skipped and buffered telemetry is dropped.
 
 18.4  Span Lifecycle
 
@@ -2014,8 +2028,9 @@ underneath it.
 
 The lifecycle operations fall into the same classes: a repeated start replaces
 the provider, the tracer and the propagator, which is why the filter runs it
-once, under the atomic claim of section 18.2; set_flush_timeout is a last-wins
-setter behind 'option noflush' and force_flush is a per-call action.
+once, under the atomic claim of section 18.2.  The set_flush_timeout setter is
+last-wins; the filter sets it to zero before destroying each signal handle,
+whether or not 'option noflush' is set.  force_flush is a per-call action.
 
 
 19  Native proxy statistics

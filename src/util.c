@@ -476,7 +476,7 @@ int flt_otel_args_concat(const char **args, int idx, int n, char **str)
  *   many signals and filter instances it visits.
  *
  * RETURN VALUE
- *   Returns 1 if time is left in the budget, 0 if it is spent.
+ *   Returns 1 if at least one microsecond is left, 0 otherwise.
  */
 int flt_otel_flush_budget(const struct timespec *deadline, struct timespec *timeout)
 {
@@ -497,7 +497,8 @@ int flt_otel_flush_budget(const struct timespec *deadline, struct timespec *time
 	if (timeout->tv_sec < 0)
 		OTELC_RETURN_INT(0);
 
-	OTELC_RETURN_INT(((timeout->tv_sec > 0) || (timeout->tv_nsec > 0)) ? 1 : 0);
+	/* The wrapper truncates to microseconds and treats zero as no timeout. */
+	OTELC_RETURN_INT(((timeout->tv_sec > 0) || (timeout->tv_nsec >= 1000)) ? 1 : 0);
 }
 
 
