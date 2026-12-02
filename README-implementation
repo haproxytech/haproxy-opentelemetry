@@ -353,7 +353,9 @@ pattern value.
 
   first-match - the filter applies the first line of a key whose condition holds
                 and skips the rest.  The line without a condition is the default
-                and comes last.
+                and comes last.  A line whose condition still misses data, in
+                an 'otel-group' action that HAProxy may call again, keeps the
+                later lines of its key out of that call.
   apply-all   - the filter applies every line whose condition holds, in the
                 order written.  The lines are separate items: a line without a
                 condition always applies, and none of them has to come last.
@@ -940,6 +942,11 @@ request side.
                    read with 'require-context' only.
     flag_res_started Set when the response channel starts its analysis, that is
                      once a server connection is established.
+    flag_partial   Set while an 'otel-group' action of a TCP content rule runs
+                   before HAProxy's last call, on a channel that can still get
+                   more data.  The fetches and conditions then run without
+                   SMP_OPT_FINAL, and a sample that is not available yet is
+                   left out instead of being an error.
     logging        Logging flags.
     idle_timeout   Idle timeout interval in milliseconds (0 = off).
     idle_exp       Tick at which the next idle timeout fires.
@@ -985,8 +992,8 @@ request side.
     baggage        Key-value array for baggage items.
     attributes     Key-value array for span attributes.
     events         Linked list of flt_otel_scope_data_event (each with name,
-                   an optional per-event timestamp in ts / ts_set, and a
-                   key-value array).
+                   an optional per-event timestamp in ts / ts_set, the hold flag
+                   and a key-value array).
     links          Linked list of flt_otel_scope_data_link (each with span
                    and/or context pointer).
     status         Status code and description string.
@@ -1604,7 +1611,8 @@ the span with data collected during scope execution:
 
   Links (event.c):
     Each resolved link is added via span->add_link(), carrying the link's own
-    attributes when it has any; see chapter 8.
+    attributes when it has any; see chapter 8.  A link with an attribute that
+    is not available yet is left out of that call.
 
   Baggage (event.c):
     span->set_baggage_kv_n(data->baggage.attr, data->baggage.cnt)
@@ -1620,7 +1628,9 @@ the span with data collected during scope execution:
     span->add_event_kv_n(event->name, ts, event->attr, event->cnt) adds a
     named event with key-value attributes; ts is the event's own evaluated
     'time' value when one was set (the node's ts / ts_set fields), the
-    wall-clock timestamp otherwise.
+    wall-clock timestamp otherwise.  An event with a sample or a 'time' that is
+    not available yet, or with a line whose condition still misses data, is
+    skipped (the hold flag).
 
   Exceptions (event.c):
     Each configured 'exception' whose condition holds is emitted through
@@ -1825,6 +1835,13 @@ OTELC_VALUE_INT64.  A numeric string is coerced and recorded; the measurement
 is rejected, with a warning that names the value, only when that conversion
 fails.
 
+Inside an 'otel-group' action that HAProxy may call again (flag_partial set in
+the runtime context), flt_otel_sample_fetch() reports a sample that may still
+change as not available yet when its fetch failed or when it reads the request
+or response data.  Nothing is recorded then, for the value as for an attribute,
+and the function returns FLT_OTEL_RET_IGNORE, which the caller does not count
+as an error.
+
 
 18.5.6  Instrument Lifecycle Summary
 
@@ -1915,6 +1932,10 @@ For each configured log record the function performs:
        flt_otel_sample_to_str().  Results are concatenated into a
        single buffer.
 
+     A record whose body evaluation fails is not emitted.  When HAProxy may call
+     the 'otel-group' action again, a body or an attribute that is not available
+     yet holds the record back without an error.
+
   4. Span resolution: if conf_log->span is non-NULL, the runtime
      context's spans list is searched for a scope_span with a matching
      name.  If found, the OTel span pointer is captured for correlation.
@@ -1926,7 +1947,9 @@ For each configured log record the function performs:
      result is coerced to int64 with otelc_value_strtonum(); on conversion
      failure the wall-clock ts is kept.  A successful int64 result is split
      into a struct timespec by the unit packed in the sample's extra field
-     (s, ms, us or ns), and that timespec becomes the event timestamp.
+     (s, ms, us or ns), and that timespec becomes the event timestamp.  When
+     HAProxy may call the 'otel-group' action again, a time sample that is not
+     available yet holds the record back.
 
   6. Emission: logger->log_span() is called with the severity, event_id,
      event_name, resolved span (or NULL), the event timestamp, the wall-clock ts

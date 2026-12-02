@@ -30,7 +30,7 @@
  * the spans of such an event alone, and it must leave the direction bit clear,
  * so that a sample fetched there reads the request side rather than the empty
  * response one.  SMP_OPT_FINAL is such a value, and every fetch site ors it in
- * anyway.
+ * anyway outside a partial 'otel-group' pass, which always has a channel.
  */
 #define SMP_OPT_DIR_                SMP_OPT_FINAL
 
