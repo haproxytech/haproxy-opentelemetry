@@ -197,10 +197,11 @@ static int flt_otel_unset_var_taken(struct stream *s, uint dir, struct list *hea
  *   flt_otel_scope_run_instrument_record - metric instrument value recorder
  *
  * SYNOPSIS
- *   static int flt_otel_scope_run_instrument_record(struct stream *s, uint dir, struct otelc_meter *meter, struct flt_otel_conf_instrument *instr_ref, struct flt_otel_conf_instrument *instr, char **err)
+ *   static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter *f, uint dir, struct otelc_meter *meter, struct flt_otel_conf_instrument *instr_ref, struct flt_otel_conf_instrument *instr, char **err)
  *
  * ARGUMENTS
  *   s         - the stream providing the sample context
+ *   f         - the filter instance
  *   dir       - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   meter     - the OTel meter instance
  *   instr_ref - the create-form instrument providing samples and meter index
@@ -214,12 +215,15 @@ static int flt_otel_unset_var_taken(struct stream *s, uint dir, struct list *hea
  *   flt_otel_sample_to_value(), and recorded via
  *   <meter>->update_instrument_kv_n().  An instrument value is always
  *   integer-typed, so a string value is coerced to int64 and rejected only
- *   when it is not a valid integer.
+ *   when it is not a valid integer.  Inside an 'otel-group' action that HAProxy
+ *   may call again, a value fetch that misses data still to arrive records
+ *   nothing and is not an error.
  *
  * RETURN VALUE
- *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
+ *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_IGNORE when the value is
+ *   not available yet, FLT_OTEL_RET_ERROR on failure.
  */
-static int flt_otel_scope_run_instrument_record(struct stream *s, uint dir, struct otelc_meter *meter, struct flt_otel_conf_instrument *instr_ref, struct flt_otel_conf_instrument *instr, char **err)
+static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter *f, uint dir, struct otelc_meter *meter, struct flt_otel_conf_instrument *instr_ref, struct flt_otel_conf_instrument *instr, char **err)
 {
 	struct flt_otel_conf_sample      *sample;
 	struct flt_otel_conf_sample_expr *expr;
@@ -229,7 +233,7 @@ static int flt_otel_scope_run_instrument_record(struct stream *s, uint dir, stru
 	struct buffer                    *buffer = NULL;
 	int                               retval = FLT_OTEL_RET_OK;
 
-	OTELC_FUNC("%p, %u, %p, %p, %p, %p:%p", s, dir, meter, instr_ref, instr, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p, %p, %p:%p", s, f, dir, meter, instr_ref, instr, OTELC_DPTR_ARGS(err));
 
 	/* Evaluate instrument attributes from sample expressions. */
 	(void)memset(&instr_attr, 0, sizeof(instr_attr));
@@ -289,6 +293,15 @@ static int flt_otel_scope_run_instrument_record(struct stream *s, uint dir, stru
 		FLT_OTEL_DBG_CONF_SAMPLE_EXPR("sample expression ", expr);
 
 		if (sample_process(s->be, s->sess, s, dir | SMP_OPT_FINAL, expr->expr, &smp) == NULL) {
+			/* Data that may still arrive is not an error yet. */
+			if (FLT_OTEL_RT_CTX(f->ctx)->flag_partial && ((smp.flags & SMP_F_MAY_CHANGE) != 0)) {
+				OTELC_DBG(NOTICE, "instrument value '%s' not available yet", expr->fmt_expr);
+
+				otelc_kv_destroy(&(instr_attr.attr), instr_attr.cnt);
+
+				OTELC_RETURN_INT(FLT_OTEL_RET_IGNORE);
+			}
+
 			FLT_OTEL_ERR("failed to fetch instrument value '%s'", expr->fmt_expr);
 
 			retval = FLT_OTEL_RET_ERROR;
@@ -483,7 +496,7 @@ static int flt_otel_scope_instrument_create(struct filter *f, struct otelc_meter
 static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_scope *scope, struct otelc_meter *meter, char **err)
 {
 	struct flt_otel_conf_instrument *conf_instr;
-	int                              retval = FLT_OTEL_RET_OK;
+	int                              rc, retval = FLT_OTEL_RET_OK;
 
 	OTELC_FUNC("%p, %p, %u, %p, %p, %p:%p", s, f, dir, scope, meter, OTELC_DPTR_ARGS(err));
 
@@ -604,14 +617,19 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
 			if (HA_ATOMIC_LOAD(&(instr->ref->idx)) < 0) {
 				OTELC_DBG(WARNING, "WARNING: instrument '%s' not created, skipping", instr->id);
 				FLT_OTEL_TRACE_STATE("instrument update skipped, instrument not created", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_instr->id);
-			}
-			else if (flt_otel_scope_run_instrument_record(s, dir, meter, instr, conf_instr, err) == FLT_OTEL_RET_ERROR) {
-				FLT_OTEL_TRACE_STATE("instrument recording failed", FLT_OTEL_EV_ACTION | FLT_OTEL_EV_ERROR, s, f->config, scope, conf_instr->id);
+			} else {
+				rc = flt_otel_scope_run_instrument_record(s, f, dir, meter, instr, conf_instr, err);
+				if (rc == FLT_OTEL_RET_ERROR) {
+					FLT_OTEL_TRACE_STATE("instrument recording failed", FLT_OTEL_EV_ACTION | FLT_OTEL_EV_ERROR, s, f->config, scope, conf_instr->id);
 
-				retval = FLT_OTEL_RET_ERROR;
-			}
-			else {
-				FLT_OTEL_TRACE_STATE("instrument recording completed", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_instr->id);
+					retval = FLT_OTEL_RET_ERROR;
+				}
+				else if (rc == FLT_OTEL_RET_IGNORE) {
+					FLT_OTEL_TRACE_STATE("instrument update skipped, value not available yet", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_instr->id);
+				}
+				else {
+					FLT_OTEL_TRACE_STATE("instrument recording completed", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_instr->id);
+				}
 			}
 		}
 
@@ -641,7 +659,9 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
  *   optional 'if'/'unless' condition passes, evaluates the sample expressions
  *   into a body string, resolves the optional span reference against the
  *   runtime context, and emits the log record via the logger's log_span
- *   operation.  A record whose body evaluation fails is not emitted.
+ *   operation.  A record whose body evaluation fails is not emitted.  Inside an
+ *   'otel-group' action that HAProxy may call again, a body fetch that misses
+ *   data still to arrive is not an error.
  *
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
@@ -728,9 +748,16 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 				(void)memset(&smp, 0, sizeof(smp));
 
 				if (sample_process(s->be, s->sess, s, dir | SMP_OPT_FINAL, expr->expr, &smp) == NULL) {
-					OTELC_DBG(WARNING, "WARNING: failed to fetch log-record body '%s'", expr->fmt_expr);
+					/* Data that may still arrive is not an error yet. */
+					if (FLT_OTEL_RT_CTX(f->ctx)->flag_partial && ((smp.flags & SMP_F_MAY_CHANGE) != 0)) {
+						OTELC_DBG(NOTICE, "log-record body '%s' not available yet", expr->fmt_expr);
+						FLT_OTEL_TRACE_STATE("log record skipped, body not available yet", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_log->id);
+					} else {
+						OTELC_DBG(WARNING, "WARNING: failed to fetch log-record body '%s'", expr->fmt_expr);
 
-					retval    = FLT_OTEL_RET_ERROR;
+						retval = FLT_OTEL_RET_ERROR;
+					}
+
 					flag_skip = true;
 
 					break;
@@ -754,18 +781,18 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 			}
 		}
 
-		if (buffer == NULL) {
-			retval = FLT_OTEL_RET_ERROR;
-
-			otelc_kv_destroy(&(log_attr.attr), log_attr.cnt);
-
-			continue;
-		}
-
 		/* Do not emit a log record whose body evaluation failed. */
 		if (flag_skip) {
 			otelc_kv_destroy(&(log_attr.attr), log_attr.cnt);
 			flt_otel_trash_free(&buffer);
+
+			continue;
+		}
+
+		if (buffer == NULL) {
+			retval = FLT_OTEL_RET_ERROR;
+
+			otelc_kv_destroy(&(log_attr.attr), log_attr.cnt);
 
 			continue;
 		}

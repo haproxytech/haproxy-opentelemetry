@@ -942,6 +942,9 @@ request side.
                    read with 'require-context' only.
     flag_res_started Set when the response channel starts its analysis, that is
                      once a server connection is established.
+    flag_partial   Set while an 'otel-group' action of a TCP content rule runs
+                   before HAProxy's last call, on a channel that can still get
+                   more data, so a fetch missing that data is no error.
     logging        Logging flags.
     idle_timeout   Idle timeout interval in milliseconds (0 = off).
     idle_exp       Tick at which the next idle timeout fires.
@@ -1827,6 +1830,11 @@ OTELC_VALUE_INT64.  A numeric string is coerced and recorded; the measurement
 is rejected, with a warning that names the value, only when that conversion
 fails.
 
+Inside an 'otel-group' action that HAProxy may call again (flag_partial set in
+the runtime context), a standard-path fetch that fails with SMP_F_MAY_CHANGE
+misses data still to arrive.  Nothing is recorded then, and the function returns
+FLT_OTEL_RET_IGNORE, which the caller does not count as an error.
+
 
 18.5.6  Instrument Lifecycle Summary
 
@@ -1916,6 +1924,10 @@ For each configured log record the function performs:
        sample_process() and converted to a string via
        flt_otel_sample_to_str().  Results are concatenated into a
        single buffer.
+
+     A record whose body evaluation fails is not emitted.  When HAProxy may call
+     the 'otel-group' action again, a fetch that misses data still to arrive
+     skips the record without an error.
 
   4. Span resolution: if conf_log->span is non-NULL, the runtime
      context's spans list is searched for a scope_span with a matching

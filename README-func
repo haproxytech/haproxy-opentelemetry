@@ -243,7 +243,9 @@ Event dispatching, metrics recording and scope/span execution engine.
       update-form attributes via flt_otel_sample_eval() and
       flt_otel_sample_add_kv(), evaluates the sample expression from the
       create-form instrument (instr_ref), and submits the value to the meter
-      via update_instrument_kv_n().
+      via update_instrument_kv_n().  Inside an 'otel-group' action that HAProxy
+      may call again, a value fetch that misses data still to arrive records
+      nothing and is not an error.
 
   flt_otel_scope_instrument_create
       Creates a create-form metric instrument on its first use.  The index is
@@ -286,7 +288,9 @@ Event dispatching, metrics recording and scope/span execution engine.
       and it evaluates, and otherwise from the caller's wall-clock value; that
       wall-clock value is always passed as the observed timestamp.  A missing
       span is non-fatal -- the record is emitted without span correlation.
-      A record whose 'if'/'unless' condition does not pass is skipped.
+      A record whose 'if'/'unless' condition does not pass is skipped.  Inside
+      an 'otel-group' action that HAProxy may call again, a body fetch that
+      misses data still to arrive skips the record without an error.
 
   flt_otel_scope_run_set_var
       Processes a scope's set-var directives: evaluates each sample expression

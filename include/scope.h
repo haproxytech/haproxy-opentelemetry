@@ -126,6 +126,7 @@ struct flt_otel_runtime_context {
 	bool           flag_disabled; /* [0 1] */
 	bool           flag_ctx_valid; /* [0 1] */
 	bool           flag_res_started; /* The response channel began its analysis. */
+	bool           flag_partial;  /* Missing sample data is not an error yet. */
 	uint8_t        logging;       /* [0 1 3] */
 	uint           idle_timeout;  /* Idle timeout interval in milliseconds (0 = off). */
 	int            idle_exp;      /* Tick at which the next idle timeout fires. */

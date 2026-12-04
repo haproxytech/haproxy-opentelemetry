@@ -28,7 +28,9 @@ const struct flt_otel_group_data flt_otel_group_data[] = { FLT_OTEL_GROUP_DEFINE
  *   Retrieves the filter and group configuration from the rule, selecting the
  *   current proxy's binding for a shared defaults action.  Finds the filter on
  *   the stream and runs the group's scopes unless it is disabled or unattached.
- *   Scope errors use the instance's common soft/hard error handling.
+ *   Scope errors use the instance's common soft/hard error handling.  In a
+ *   TCP content rule, a fetch that misses data which may still arrive is not
+ *   counted as such an error, unless HAProxy makes its last call of the action.
  *
  * RETURN VALUE
  *   Returns ACT_RET_CONT.
@@ -46,8 +48,10 @@ static enum act_return flt_otel_group_action(struct act_rule *rule, struct proxy
 	const struct flt_otel_runtime_context *rt_ctx = NULL;
 	const struct flt_otel_conf_ph         *ph_scope;
 	struct flt_otel_stats_counters        *counters;
+	struct channel                        *chn;
 	char                                  *err = NULL;
 	int                                    i, rc;
+	bool                                   flag_partial;
 
 	OTELC_FUNC("%p, %p, %p, %p, %d", rule, px, sess, s, opts);
 
@@ -157,14 +161,34 @@ static enum act_return flt_otel_group_action(struct act_rule *rule, struct proxy
 		OTELC_RETURN_EX(ACT_RET_CONT, enum act_return, "%d");
 	}
 
+	chn = (flt_otel_group_data[i].smp_opt_dir == SMP_OPT_DIR_REQ) ? &(s->req) : &(s->res);
+
+	/*
+	 * Only the TCP content rules start over from the first rule while they
+	 * wait for more data, so only there a later call may see the data that
+	 * this call misses.  Their last call is never repeated, and no data
+	 * arrives once the channel is closed or full.
+	 */
+	flag_partial = (((rule->from == ACT_F_TCP_REQ_CNT) || (rule->from == ACT_F_TCP_RES_CNT)) && ((opts & ACT_OPT_FINAL) == 0));
+	if (flag_partial) {
+		if ((chn_prod(chn)->flags & (SC_FL_EOS | SC_FL_ABRT_DONE)) != 0)
+			flag_partial = false;
+		else if ((channel_full(chn, global.tune.maxrewrite) != 0) || (sc_waiting_room(chn_prod(chn)) != 0))
+			flag_partial = false;
+	}
+
+	FLT_OTEL_RT_CTX(filter->ctx)->flag_partial = flag_partial;
+
 	/* Execute each scope defined in this group. */
 	list_for_each_entry(ph_scope, &(conf_group->ph_scopes), list) {
-		rc = flt_otel_scope_run(s, rt_ctx->filter, (flt_otel_group_data[i].smp_opt_dir == SMP_OPT_DIR_REQ) ? &(s->req) : &(s->res), ph_scope->ptr, NULL, NULL, flt_otel_group_data[i].smp_opt_dir, &err);
+		rc = flt_otel_scope_run(s, rt_ctx->filter, chn, ph_scope->ptr, NULL, NULL, flt_otel_group_data[i].smp_opt_dir, &err);
 		if ((rc == FLT_OTEL_RET_ERROR) || (err != NULL))
 			FLT_OTEL_TRACE_STATE("group scope failed", FLT_OTEL_EV_SCOPE | FLT_OTEL_EV_ERROR, s, fconf, ph_scope->ptr);
 
 		(void)flt_otel_return_int(rt_ctx->filter, &err, rc);
 	}
+
+	FLT_OTEL_RT_CTX(filter->ctx)->flag_partial = 0;
 
 	FLT_OTEL_TRACE_STATE("group action completed", FLT_OTEL_EV_ACTION, s, fconf, NULL, conf_group->id);
 

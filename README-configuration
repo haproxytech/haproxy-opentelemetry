@@ -1564,6 +1564,16 @@ stays unresolved without an error.  An earlier HAProxy resolves that same rule
 against the defaults section itself, which holds no filter declaration, and
 refuses it the same way.
 
+A 'tcp-request content' or 'tcp-response content' rule set runs again from its
+first rule while a later rule waits for more data.  In such a rule, sample data
+that has not arrived yet is not an error for an 'otel-group' action as long as
+more data may come: an instrument value or a log record body whose sample fetch
+misses it is skipped without a report.  The fetch is reported once the inspect
+delay is over or when there is none, after a connection error, and when the
+peer has closed its side or the buffer is full.  When no later rule waits for
+data, the action is not called again and the skipped fetch is never reported.
+Other rule sets call the action only once, and it reports such a fetch.
+
 Example (from test/sa/haproxy.cfg):
 
   acl acl-http-status-ok status 100:399
