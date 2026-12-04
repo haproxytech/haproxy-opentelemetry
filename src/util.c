@@ -883,14 +883,15 @@ int flt_otel_sample_to_value(const char *key, const struct sample_data *data, st
  *   flt_otel_sample_add_event - span event attribute addition
  *
  * SYNOPSIS
- *   static int flt_otel_sample_add_event(struct stream *s, uint dir, struct list *events, struct flt_otel_conf_sample *sample, const struct otelc_value *value, char **err)
+ *   int flt_otel_sample_add_event(struct stream *s, struct filter *f, uint dir, struct list *events, struct flt_otel_conf_sample *sample, const struct otelc_value *value, char **err)
  *
  * ARGUMENTS
  *   s      - current stream
+ *   f      - the filter instance
  *   dir    - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   events - list of span events (flt_otel_scope_data_event)
  *   sample - configured sample with event name and key
- *   value  - OTel value to add as an attribute
+ *   value  - OTel value to add as an attribute, or NULL to hold the event
  *   err    - indirect pointer to error message string
  *
  * DESCRIPTION
@@ -900,21 +901,24 @@ int flt_otel_sample_to_value(const char *key, const struct sample_data *data, st
  *   elements.  If the attribute array is full, it is grown by
  *   FLT_OTEL_ATTR_INC_SIZE elements.  The key-value pair is appended to the
  *   event's attribute array.  When the sample carries a 'time' expression it
- *   is evaluated, once per event, into the event's timestamp.
+ *   is evaluated, once per event, into the event's timestamp.  A 'time' that
+ *   is not available yet marks the event as held back.  A NULL <value> holds
+ *   the event back as well; it stands for a sample that is not available yet
+ *   or for a line whose condition still misses data.
  *
  * RETURN VALUE
  *   Returns the attribute count for the event, or FLT_OTEL_RET_ERROR on
  *   failure.
  */
-static int flt_otel_sample_add_event(struct stream *s, uint dir, struct list *events, struct flt_otel_conf_sample *sample, const struct otelc_value *value, char **err)
+int flt_otel_sample_add_event(struct stream *s, struct filter *f, uint dir, struct list *events, struct flt_otel_conf_sample *sample, const struct otelc_value *value, char **err)
 {
 	struct flt_otel_scope_data_event *ptr, *event = NULL;
 	struct otelc_kv                  *attr = NULL;
 	bool                              flag_list_insert = 0;
 
-	OTELC_FUNC("%p, %u, %p, %p, %p, %p:%p", s, dir, events, sample, value, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p, %p, %p:%p", s, f, dir, events, sample, value, OTELC_DPTR_ARGS(err));
 
-	if ((events == NULL) || (sample == NULL) || (value == NULL))
+	if ((events == NULL) || (sample == NULL))
 		OTELC_RETURN_INT(FLT_OTEL_RET_ERROR);
 
 	/*
@@ -956,17 +960,38 @@ static int flt_otel_sample_add_event(struct stream *s, uint dir, struct list *ev
 		OTELC_DBG(DEBUG, "scope event data initialized");
 	}
 
+	/* Without a value the event misses data and is held back whole. */
+	if (value == NULL) {
+		event->hold = true;
+
+		if (flag_list_insert) {
+			if (LIST_ISEMPTY(events))
+				LIST_INIT(events);
+
+			LIST_INSERT(events, &(event->list));
+		}
+
+		FLT_OTEL_DBG_SCOPE_DATA_EVENT("scope event ", *event);
+
+		OTELC_RETURN_INT(event->cnt);
+	}
+
 	/*
 	 * Evaluate the optional per-event timestamp the first time the event is
-	 * seen; later attributes for the same event keep that timestamp.
+	 * seen; later attributes for the same event keep that timestamp.  A
+	 * time that is not available yet holds the whole event back.
 	 */
 	if (!LIST_ISEMPTY(&(sample->time)) && !event->ts_set) {
 		struct flt_otel_conf_sample *time_sample;
+		int                          rc;
 
 		time_sample = LIST_NEXT(&(sample->time), typeof(time_sample), list);
 
-		if (flt_otel_sample_eval_time(s, dir, time_sample, &(event->ts), err) == 1)
+		rc = flt_otel_sample_eval_time(s, f, dir, time_sample, &(event->ts), err);
+		if (rc == FLT_OTEL_RET_OK)
 			event->ts_set = true;
+		else if (rc == FLT_OTEL_RET_IGNORE)
+			event->hold = true;
 	}
 
 	/*
@@ -1128,13 +1153,57 @@ int flt_otel_sample_add_kv(struct flt_otel_scope_data_kv *kv, const char *key, c
 
 /***
  * NAME
+ *   flt_otel_sample_fetch - sample expression fetch
+ *
+ * SYNOPSIS
+ *   int flt_otel_sample_fetch(struct stream *s, struct filter *f, uint dir, struct sample_expr *expr, struct sample *smp)
+ *
+ * ARGUMENTS
+ *   s    - current stream
+ *   f    - the filter instance
+ *   dir  - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
+ *   expr - the sample expression to process
+ *   smp  - the sample to fill, zeroed by the caller
+ *
+ * DESCRIPTION
+ *   Processes <expr> into <smp> via sample_process(), as a final fetch unless
+ *   <f> runs a partial 'otel-group' pass.  In such a pass a sample flagged
+ *   SMP_F_MAY_CHANGE is not available yet when its fetch failed, or when it
+ *   reads the channel data, which may still be incomplete.  A fetch such as
+ *   date() or rand() carries that flag on every call and is used as it is.
+ *
+ * RETURN VALUE
+ *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_IGNORE when the sample is
+ *   not available yet, FLT_OTEL_RET_ERROR on failure.
+ */
+int flt_otel_sample_fetch(struct stream *s, struct filter *f, uint dir, struct sample_expr *expr, struct sample *smp)
+{
+	int retval = FLT_OTEL_RET_OK;
+
+	OTELC_FUNC("%p, %p, %u, %p, %p", s, f, dir, expr, smp);
+
+	if (sample_process(s->be, s->sess, s, FLT_OTEL_SMP_OPT(f, dir), expr, smp) == NULL)
+		retval = FLT_OTEL_RET_ERROR;
+
+	/* Only a failed fetch or one reading channel data waits for more. */
+	if (FLT_OTEL_RT_CTX(f->ctx)->flag_partial && ((smp->flags & SMP_F_MAY_CHANGE) != 0))
+		if ((retval == FLT_OTEL_RET_ERROR) || ((expr->fetch->use & FLT_OTEL_SMP_USE_DATA) != 0))
+			retval = FLT_OTEL_RET_IGNORE;
+
+	OTELC_RETURN_INT(retval);
+}
+
+
+/***
+ * NAME
  *   flt_otel_sample_eval - sample expression evaluation
  *
  * SYNOPSIS
- *   int flt_otel_sample_eval(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, bool flag_native, struct otelc_value *value, char **err)
+ *   int flt_otel_sample_eval(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, bool flag_native, struct otelc_value *value, char **err)
  *
  * ARGUMENTS
  *   s           - current stream
+ *   f           - the filter instance
  *   dir         - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   sample      - configured sample definition
  *   flag_native - preserve native types for single-expression samples
@@ -1145,7 +1214,8 @@ int flt_otel_sample_add_kv(struct flt_otel_scope_data_kv *kv, const char *key, c
  *   Evaluates all sample expressions for a configured sample definition and
  *   stores the result in <value>.  Two evaluation paths are supported:
  *   log-format expressions (sample->lf_used) are evaluated via build_logline();
- *   bare sample expressions are evaluated via sample_process().
+ *   bare sample expressions are fetched via flt_otel_sample_fetch().  A sample
+ *   that is not available yet ends the evaluation and leaves <value> empty.
  *
  *   When <flag_native> is true and the sample has exactly one expression, the
  *   native HAProxy sample type is preserved via flt_otel_sample_to_value()
@@ -1155,19 +1225,20 @@ int flt_otel_sample_add_kv(struct flt_otel_scope_data_kv *kv, const char *key, c
  *
  *   On success, ownership of any dynamically allocated data within <value>
  *   (value->u.value_data for OTELC_VALUE_DATA) is transferred to the caller.
- *   On error, no cleanup is required.
+ *   On error, or when a sample is not available yet, no cleanup is required.
  *
  * RETURN VALUE
- *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
+ *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_IGNORE when a sample is
+ *   not available yet, FLT_OTEL_RET_ERROR on failure.
  */
-int flt_otel_sample_eval(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, bool flag_native, struct otelc_value *value, char **err)
+int flt_otel_sample_eval(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, bool flag_native, struct otelc_value *value, char **err)
 {
 	const struct flt_otel_conf_sample_expr *expr;
 	struct sample                           smp;
 	struct buffer                          *buffer = NULL;
 	int                                     rc, retval = FLT_OTEL_RET_OK;
 
-	OTELC_FUNC("%p, %u, %p, %hhu, %p, %p:%p", s, dir, sample, flag_native, value, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %hhu, %p, %p:%p", s, f, dir, sample, flag_native, value, OTELC_DPTR_ARGS(err));
 
 	FLT_OTEL_DBG_CONF_SAMPLE("sample ", sample);
 
@@ -1190,7 +1261,18 @@ int flt_otel_sample_eval(struct stream *s, uint dir, struct flt_otel_conf_sample
 
 			(void)memset(&smp, 0, sizeof(smp));
 
-			if (sample_process(s->be, s->sess, s, dir | SMP_OPT_FINAL, expr->expr, &smp) != NULL) {
+			rc = flt_otel_sample_fetch(s, f, dir, expr->expr, &smp);
+
+			/* A sample not available yet ends the evaluation. */
+			if (rc == FLT_OTEL_RET_IGNORE) {
+				OTELC_DBG(NOTICE, "sample '%s' not available yet", expr->fmt_expr);
+
+				retval = FLT_OTEL_RET_IGNORE;
+
+				break;
+			}
+
+			if (rc == FLT_OTEL_RET_OK) {
 				OTELC_DBG(DEBUG, "data type %d: '%s'", smp.data.type, expr->fmt_expr);
 			} else {
 				OTELC_DBG(WARNING, "WARNING: failed to fetch sample '%s'", expr->fmt_expr);
@@ -1273,10 +1355,11 @@ int flt_otel_sample_eval(struct stream *s, uint dir, struct flt_otel_conf_sample
  *   flt_otel_sample_eval_time - 'time' sample expression evaluation
  *
  * SYNOPSIS
- *   int flt_otel_sample_eval_time(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct timespec *ts, char **err)
+ *   int flt_otel_sample_eval_time(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct timespec *ts, char **err)
  *
  * ARGUMENTS
  *   s      - current stream
+ *   f      - the filter instance
  *   dir    - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   sample - configured 'time' sample, with the time unit in its extra data
  *   ts     - destination timestamp, filled only on success
@@ -1287,19 +1370,28 @@ int flt_otel_sample_eval(struct stream *s, uint dir, struct flt_otel_conf_sample
  *   value into a struct timespec according to the unit stored in the sample's
  *   extra data (FLT_OTEL_TIME_UNIT_S/MS/US/NS).  A value returned as a string
  *   is parsed numerically; a non-numeric or negative value is rejected and
- *   leaves <ts> untouched so the caller keeps its default.
+ *   leaves <ts> untouched so the caller keeps its default.  A sample that is
+ *   not available yet leaves <ts> untouched as well.
  *
  * RETURN VALUE
- *   Returns 1 when <ts> was filled with a valid timestamp, 0 otherwise.
+ *   Returns FLT_OTEL_RET_OK when <ts> was filled with a valid timestamp,
+ *   FLT_OTEL_RET_IGNORE when the sample is not available yet,
+ *   FLT_OTEL_RET_ERROR otherwise.
  */
-int flt_otel_sample_eval_time(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct timespec *ts, char **err)
+int flt_otel_sample_eval_time(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct timespec *ts, char **err)
 {
 	struct otelc_value value;
-	int                retval = 0;
+	int                rc, retval = FLT_OTEL_RET_ERROR;
 
-	OTELC_FUNC("%p, %u, %p, %p, %p:%p", s, dir, sample, ts, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p, %p:%p", s, f, dir, sample, ts, OTELC_DPTR_ARGS(err));
 
-	if (flt_otel_sample_eval(s, dir, sample, true, &value, err) == FLT_OTEL_RET_OK) {
+	rc = flt_otel_sample_eval(s, f, dir, sample, true, &value, err);
+
+	/* A sample that is not available yet is not a rejected value. */
+	if (rc == FLT_OTEL_RET_IGNORE)
+		OTELC_RETURN_INT(rc);
+
+	if (rc == FLT_OTEL_RET_OK) {
 		/*
 		 * Convert the evaluated value to int64.  A failed sample fetch
 		 * arrives here as an empty string; that, and any non-numeric
@@ -1345,7 +1437,7 @@ int flt_otel_sample_eval_time(struct stream *s, uint dir, struct flt_otel_conf_s
 				ts->tv_nsec = 0;
 			}
 
-			retval = 1;
+			retval = FLT_OTEL_RET_OK;
 		}
 	}
 
@@ -1358,10 +1450,11 @@ int flt_otel_sample_eval_time(struct stream *s, uint dir, struct flt_otel_conf_s
  *   flt_otel_sample_add - top-level sample evaluator and dispatcher
  *
  * SYNOPSIS
- *   int flt_otel_sample_add(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data *data, int type, char **err)
+ *   int flt_otel_sample_add(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data *data, int type, char **err)
  *
  * ARGUMENTS
  *   s      - current stream
+ *   f      - the filter instance
  *   dir    - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   sample - configured sample definition
  *   data   - scope data to populate
@@ -1375,25 +1468,35 @@ int flt_otel_sample_eval_time(struct stream *s, uint dir, struct flt_otel_conf_s
  *   flt_otel_sample_add_event() for events, or flt_otel_sample_set_status()
  *   for status.  A baggage pair whose sample produced an empty value is left
  *   out: the wrapper refuses such a value and drops the pairs of the span it
- *   has already set along with it.
+ *   has already set along with it.  A sample that is not available yet is
+ *   left out as well, and the event it belongs to is held back.
  *
  * RETURN VALUE
- *   Returns FLT_OTEL_RET_ERROR on failure, or a non-negative value from the
- *   dispatched handler on success.
+ *   Returns FLT_OTEL_RET_ERROR on failure, FLT_OTEL_RET_IGNORE when the sample
+ *   is not available yet, or a non-negative value from the dispatched handler
+ *   on success.
  */
-int flt_otel_sample_add(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data *data, int type, char **err)
+int flt_otel_sample_add(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data *data, int type, char **err)
 {
 	struct otelc_value value;
 	bool               flag_native;
 	int                retval;
 
-	OTELC_FUNC("%p, %u, %p, %p, %d, %p:%p", s, dir, sample, data, type, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p, %d, %p:%p", s, f, dir, sample, data, type, OTELC_DPTR_ARGS(err));
 
 	flag_native = ((type == FLT_OTEL_EVENT_SAMPLE_ATTRIBUTE) || (type == FLT_OTEL_EVENT_SAMPLE_EVENT));
-	retval = flt_otel_sample_eval(s, dir, sample, flag_native, &value, err);
+	retval = flt_otel_sample_eval(s, f, dir, sample, flag_native, &value, err);
 
 	/* Dispatch the evaluated value to the appropriate collection. */
-	if (retval == FLT_OTEL_RET_ERROR) {
+	if ((retval == FLT_OTEL_RET_IGNORE) && (type == FLT_OTEL_EVENT_SAMPLE_EVENT)) {
+		/* A sample that is not available yet holds its event back. */
+		if (flt_otel_sample_add_event(s, f, dir, &(data->events), sample, NULL, err) == FLT_OTEL_RET_ERROR) {
+			FLT_OTEL_ERR_NOMEM();
+
+			retval = FLT_OTEL_RET_ERROR;
+		}
+	}
+	else if (retval != FLT_OTEL_RET_OK) {
 		/* Do nothing. */
 	}
 	else if (type == FLT_OTEL_EVENT_SAMPLE_ATTRIBUTE) {
@@ -1402,7 +1505,7 @@ int flt_otel_sample_add(struct stream *s, uint dir, struct flt_otel_conf_sample 
 			FLT_OTEL_ERR_NOMEM();
 	}
 	else if (type == FLT_OTEL_EVENT_SAMPLE_EVENT) {
-		retval = flt_otel_sample_add_event(s, dir, &(data->events), sample, &value, err);
+		retval = flt_otel_sample_add_event(s, f, dir, &(data->events), sample, &value, err);
 		if (retval == FLT_OTEL_RET_ERROR)
 			FLT_OTEL_ERR_NOMEM();
 	}
@@ -1701,10 +1804,11 @@ int flt_otel_ctx_field_to_str(const struct otelc_span *span, const struct otelc_
  *   flt_otel_sample_add_attr - sample evaluation into a key-value array
  *
  * SYNOPSIS
- *   int flt_otel_sample_add_attr(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data_kv *kv, char **err)
+ *   int flt_otel_sample_add_attr(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data_kv *kv, char **err)
  *
  * ARGUMENTS
  *   s      - current stream
+ *   f      - the filter instance
  *   dir    - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   sample - configured sample definition to evaluate
  *   kv     - destination key-value array
@@ -1714,20 +1818,22 @@ int flt_otel_ctx_field_to_str(const struct otelc_span *span, const struct otelc_
  *   Evaluates <sample>, preserving the native type for a single expression,
  *   and appends the result to <kv> under the sample key.  Used for attributes
  *   that are not held in the scope data directly, such as span link
- *   attributes.  On a storage failure the evaluated value is released.
+ *   attributes.  On a storage failure the evaluated value is released.  A
+ *   sample that is not available yet appends nothing.
  *
  * RETURN VALUE
- *   Returns the key-value count on success, or FLT_OTEL_RET_ERROR on failure.
+ *   Returns the key-value count on success, FLT_OTEL_RET_IGNORE when the sample
+ *   is not available yet, or FLT_OTEL_RET_ERROR on failure.
  */
-int flt_otel_sample_add_attr(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data_kv *kv, char **err)
+int flt_otel_sample_add_attr(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data_kv *kv, char **err)
 {
 	struct otelc_value value;
 	int                retval;
 
-	OTELC_FUNC("%p, %u, %p, %p, %p:%p", s, dir, sample, kv, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p, %p:%p", s, f, dir, sample, kv, OTELC_DPTR_ARGS(err));
 
-	retval = flt_otel_sample_eval(s, dir, sample, true, &value, err);
-	if (retval != FLT_OTEL_RET_ERROR) {
+	retval = flt_otel_sample_eval(s, f, dir, sample, true, &value, err);
+	if (retval == FLT_OTEL_RET_OK) {
 		retval = flt_otel_sample_add_kv(kv, sample->key, &value);
 		if (retval == FLT_OTEL_RET_ERROR) {
 			FLT_OTEL_ERR_NOMEM();

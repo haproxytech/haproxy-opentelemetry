@@ -1891,12 +1891,50 @@ refuses it the same way.
 A 'tcp-request content' or 'tcp-response content' rule set runs again from its
 first rule while a later rule waits for more data.  In such a rule, sample data
 that has not arrived yet is not an error for an 'otel-group' action as long as
-more data may come: an instrument value or a log record body whose sample fetch
-misses it is skipped without a report.  The fetch is reported once the inspect
-delay is over or when there is none, after a connection error, and when the
-peer has closed its side or the buffer is full.  When no later rule waits for
-data, the action is not called again and the skipped fetch is never reported.
-Other rule sets call the action only once, and it reports such a fetch.
+more data may come.  Only an instrument value and a log record body report a
+failed fetch, and one whose sample fetch misses that data is skipped without a
+report.  The fetch is reported once the inspect delay is over or when there is
+none, after a connection error, and when the peer has closed its side or the
+buffer is full.  When no later rule waits for data, the action is not called
+again and the skipped fetch is never reported.  Other rule sets call the action
+only once, and it reports such a fetch.
+
+As long as more data may come, the action does not tell a sample fetch that
+the data is complete either.  A fetch that waits for all of the data, such as
+'wait_end', fails until then.  An 'if' or 'unless' condition that still misses
+data holds in neither form, so the line it guards is left out of that call.
+Under the first-match rule, the later lines of the same key are left out of that
+call as well, so that none of them stands in for a line that is not settled yet.
+An event with a line that is not settled yet is left out of that call whole.
+
+In such a call, a condition on a fetch whose value differs on every call, such
+as 'date', 'rand' or 'uuid', is settled only when the test on it matches.  A
+test that does not match counts as still missing data, as it does in HAProxy's
+own rules.  A line that needs the test to fail, through 'unless' or a negated
+test, is therefore left out of that call, and an 'if' line whose test does not
+match keeps the later lines of its key out as well, the default line included.
+
+A sample that is not available yet is left out of that call.  That holds for
+one whose data has not arrived and for one read from the request or response
+data that may still change, such as 'req.len'.  No attribute, baggage, status
+or variable is set from it, and an instrument measurement, a log record, a link,
+an event or an exception that uses it is not recorded.  An event is left out
+whole when a sample of one of its attributes or its 'time' is not available yet.
+A sample whose data arrives later is used by the first call that finds it there.
+One that may always change, such as 'req.len', is used only by a call made once
+HAProxy no longer waits for data, in the cases named above.  Where no later
+rule waits for data, no such call follows and the sample is never recorded.
+Used as a sample, a fetch whose value differs on every call, such as 'date',
+'rand' or 'uuid', is taken as it is.
+
+A log-format value is the exception.  HAProxy always evaluates it as if the data
+were complete, so it is never held back and takes whatever has arrived by then.
+
+Every call of the action runs the scopes of the group again.  A line that is
+settled and available in more than one call is therefore applied once per call:
+an event, a link, an exception, a log record or an instrument measurement is
+recorded again, and an attribute, a baggage item, a status or a variable is set
+again.
 
 
 otel-group <name>

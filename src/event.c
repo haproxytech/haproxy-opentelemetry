@@ -47,40 +47,78 @@ static void flt_otel_session_disable(struct flt_otel_runtime_context *rt_ctx, st
 
 /***
  * NAME
- *   flt_otel_cond_pass - ACL condition evaluation
+ *   flt_otel_cond_test - ACL condition evaluation
  *
  * SYNOPSIS
- *   static int flt_otel_cond_pass(struct acl_cond *cond, struct stream *s, uint dir)
+ *   static enum acl_test_res flt_otel_cond_test(struct acl_cond *cond, struct stream *s, struct filter *f, uint dir)
  *
  * ARGUMENTS
  *   cond - the ACL condition to evaluate, or NULL
  *   s    - the stream being processed
+ *   f    - the filter instance
  *   dir  - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *
  * DESCRIPTION
  *   Evaluates an optional if/unless ACL <cond> against the stream, honouring
  *   the 'unless' polarity.  A NULL condition is treated as an unconditional
- *   match, so callers can settle an action with a single uniform check.
+ *   match.  A condition that still misses data, which only a partial
+ *   'otel-group' pass can report, is settled in neither polarity.
+ *
+ * RETURN VALUE
+ *   Returns ACL_TEST_PASS when the action should run, ACL_TEST_FAIL when it
+ *   should not, ACL_TEST_MISS when the condition still misses data.
+ */
+static enum acl_test_res flt_otel_cond_test(struct acl_cond *cond, struct stream *s, struct filter *f, uint dir)
+{
+	enum acl_test_res retval = ACL_TEST_PASS;
+	int               rc;
+
+	OTELC_FUNC("%p, %p, %p, %u", cond, s, f, dir);
+
+	if (cond == NULL)
+		OTELC_RETURN_EX(retval, enum acl_test_res, "%d");
+
+	retval = acl_exec_cond(cond, s->be, s->sess, s, FLT_OTEL_SMP_OPT(f, dir));
+
+	/* A condition that still misses data is settled in neither polarity. */
+	if (retval != ACL_TEST_MISS) {
+		rc = acl_pass(retval);
+		if (cond->pol == ACL_COND_UNLESS)
+			rc = !rc;
+
+		retval = (rc != 0) ? ACL_TEST_PASS : ACL_TEST_FAIL;
+	}
+
+	OTELC_RETURN_EX(retval, enum acl_test_res, "%d");
+}
+
+
+/***
+ * NAME
+ *   flt_otel_cond_pass - ACL condition check
+ *
+ * SYNOPSIS
+ *   static int flt_otel_cond_pass(struct acl_cond *cond, struct stream *s, struct filter *f, uint dir)
+ *
+ * ARGUMENTS
+ *   cond - the ACL condition to evaluate, or NULL
+ *   s    - the stream being processed
+ *   f    - the filter instance
+ *   dir  - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
+ *
+ * DESCRIPTION
+ *   Settles an optional if/unless ACL <cond> via flt_otel_cond_test(), so
+ *   callers can decide an action with a single uniform check.  A condition
+ *   that still misses data does not pass.
  *
  * RETURN VALUE
  *   Returns a non-zero value when the action should run, 0 otherwise.
  */
-static int flt_otel_cond_pass(struct acl_cond *cond, struct stream *s, uint dir)
+static int flt_otel_cond_pass(struct acl_cond *cond, struct stream *s, struct filter *f, uint dir)
 {
-	enum acl_test_res res;
-	int               rc = 1;
+	OTELC_FUNC("%p, %p, %p, %u", cond, s, f, dir);
 
-	OTELC_FUNC("%p, %p, %u", cond, s, dir);
-
-	if (cond == NULL)
-		OTELC_RETURN_INT(rc);
-
-	res = acl_exec_cond(cond, s->be, s->sess, s, dir | SMP_OPT_FINAL);
-	rc  = acl_pass(res);
-	if (cond->pol == ACL_COND_UNLESS)
-		rc = !rc;
-
-	OTELC_RETURN_INT(rc);
+	OTELC_RETURN_INT(flt_otel_cond_test(cond, s, f, dir) == ACL_TEST_PASS);
 }
 
 
@@ -89,10 +127,11 @@ static int flt_otel_cond_pass(struct acl_cond *cond, struct stream *s, uint dir)
  *   flt_otel_cond_taken - first-match check for a repeated sample key
  *
  * SYNOPSIS
- *   static int flt_otel_cond_taken(struct stream *s, uint dir, struct list *head, struct flt_otel_conf_sample *sample)
+ *   static int flt_otel_cond_taken(struct stream *s, struct filter *f, uint dir, struct list *head, struct flt_otel_conf_sample *sample)
  *
  * ARGUMENTS
  *   s      - the stream being processed
+ *   f      - the filter instance
  *   dir    - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   head   - the configured sample list holding <sample>
  *   sample - the sample line whose turn is being decided
@@ -102,18 +141,20 @@ static int flt_otel_cond_pass(struct acl_cond *cond, struct stream *s, uint dir)
  *   are tried in configuration order and only the first one whose condition
  *   holds is applied.  Scans the lines preceding <sample> in <head> for one
  *   with the same key whose condition holds; event lines are compared within
- *   one event name only, carried in the extra data.
+ *   one event name only, carried in the extra data.  An earlier line whose
+ *   condition still misses data takes the key as well, so that no later line
+ *   stands in for it before it is settled.
  *
  * RETURN VALUE
  *   Returns a non-zero value when an earlier line already took the key and
  *   <sample> must be skipped, 0 otherwise.
  */
-static int flt_otel_cond_taken(struct stream *s, uint dir, struct list *head, struct flt_otel_conf_sample *sample)
+static int flt_otel_cond_taken(struct stream *s, struct filter *f, uint dir, struct list *head, struct flt_otel_conf_sample *sample)
 {
 	struct flt_otel_conf_sample *prev;
 	int                          retval = 0;
 
-	OTELC_FUNC("%p, %u, %p, %p", s, dir, head, sample);
+	OTELC_FUNC("%p, %p, %u, %p, %p", s, f, dir, head, sample);
 
 	list_for_each_entry(prev, head, list) {
 		if (prev == sample)
@@ -127,7 +168,7 @@ static int flt_otel_cond_taken(struct stream *s, uint dir, struct list *head, st
 			if (strcmp((const char *)(prev->extra.u.value_data), (const char *)(sample->extra.u.value_data)) != 0)
 				continue;
 
-		if (flt_otel_cond_pass(prev->cond, s, dir) != 0) {
+		if (flt_otel_cond_test(prev->cond, s, f, dir) != ACL_TEST_FAIL) {
 			retval = 1;
 
 			break;
@@ -143,10 +184,11 @@ static int flt_otel_cond_taken(struct stream *s, uint dir, struct list *head, st
  *   flt_otel_unset_var_taken - first-match check for a repeated unset-var name
  *
  * SYNOPSIS
- *   static int flt_otel_unset_var_taken(struct stream *s, uint dir, struct list *head, struct flt_otel_conf_unset_var *unset_var, const char *name)
+ *   static int flt_otel_unset_var_taken(struct stream *s, struct filter *f, uint dir, struct list *head, struct flt_otel_conf_unset_var *unset_var, const char *name)
  *
  * ARGUMENTS
  *   s         - the stream being processed
+ *   f         - the filter instance
  *   dir       - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   head      - the configured unset-var list holding <unset_var>
  *   unset_var - the unset-var line whose turn is being decided
@@ -157,24 +199,25 @@ static int flt_otel_cond_taken(struct stream *s, uint dir, struct list *head, st
  *   naming one variable are tried in configuration order and only the first
  *   one whose condition holds unsets it.  Scans the lines preceding
  *   <unset_var> in <head> for one whose condition holds and that names <name>.
+ *   A line whose condition still misses data takes the variable as well.
  *
  * RETURN VALUE
  *   Returns a non-zero value when an earlier line already took the variable
  *   and <name> must be skipped, 0 otherwise.
  */
-static int flt_otel_unset_var_taken(struct stream *s, uint dir, struct list *head, struct flt_otel_conf_unset_var *unset_var, const char *name)
+static int flt_otel_unset_var_taken(struct stream *s, struct filter *f, uint dir, struct list *head, struct flt_otel_conf_unset_var *unset_var, const char *name)
 {
 	struct flt_otel_conf_unset_var *prev;
 	struct flt_otel_conf_str       *var;
 	int                             retval = 0;
 
-	OTELC_FUNC("%p, %u, %p, %p, \"%s\"", s, dir, head, unset_var, OTELC_STR_ARG(name));
+	OTELC_FUNC("%p, %p, %u, %p, %p, \"%s\"", s, f, dir, head, unset_var, OTELC_STR_ARG(name));
 
 	list_for_each_entry(prev, head, list) {
 		if (prev == unset_var)
 			break;
 
-		if (flt_otel_cond_pass(prev->cond, s, dir) == 0)
+		if (flt_otel_cond_test(prev->cond, s, f, dir) == ACL_TEST_FAIL)
 			continue;
 
 		list_for_each_entry(var, &(prev->vars), list)
@@ -211,16 +254,16 @@ static int flt_otel_unset_var_taken(struct stream *s, uint dir, struct list *hea
  * DESCRIPTION
  *   Evaluates sample expressions from a create-form instrument and records
  *   the resulting value via the <meter> API.  Each expression is evaluated
- *   with sample_process(), converted to an otelc_value via
+ *   with flt_otel_sample_fetch(), converted to an otelc_value via
  *   flt_otel_sample_to_value(), and recorded via
  *   <meter>->update_instrument_kv_n().  An instrument value is always
  *   integer-typed, so a string value is coerced to int64 and rejected only
- *   when it is not a valid integer.  Inside an 'otel-group' action that HAProxy
- *   may call again, a value fetch that misses data still to arrive records
- *   nothing and is not an error.
+ *   when it is not a valid integer.  In a partial 'otel-group' pass, a value
+ *   or an attribute that is not available yet records nothing and is not an
+ *   error.
  *
  * RETURN VALUE
- *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_IGNORE when the value is
+ *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_IGNORE when a sample is
  *   not available yet, FLT_OTEL_RET_ERROR on failure.
  */
 static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter *f, uint dir, struct otelc_meter *meter, struct flt_otel_conf_instrument *instr_ref, struct flt_otel_conf_instrument *instr, char **err)
@@ -231,7 +274,7 @@ static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter 
 	struct otelc_value                value;
 	struct flt_otel_scope_data_kv     instr_attr;
 	struct buffer                    *buffer = NULL;
-	int                               retval = FLT_OTEL_RET_OK;
+	int                               rc, retval = FLT_OTEL_RET_OK;
 
 	OTELC_FUNC("%p, %p, %u, %p, %p, %p, %p:%p", s, f, dir, meter, instr_ref, instr, OTELC_DPTR_ARGS(err));
 
@@ -243,8 +286,9 @@ static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter 
 
 		OTELC_DBG(DEBUG, "adding instrument attribute '%s' -> '%s'", sample->key, sample->fmt_string);
 
-		if (flt_otel_sample_eval(s, dir, sample, true, &attr_value, err) == FLT_OTEL_RET_ERROR) {
-			retval = FLT_OTEL_RET_ERROR;
+		rc = flt_otel_sample_eval(s, f, dir, sample, true, &attr_value, err);
+		if (rc != FLT_OTEL_RET_OK) {
+			retval = rc;
 
 			break;
 		}
@@ -259,8 +303,8 @@ static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter 
 		}
 	}
 
-	/* Do not evaluate the instrument value if an attribute failed. */
-	if (retval == FLT_OTEL_RET_ERROR) {
+	/* No instrument value when an attribute failed or is not there yet. */
+	if (retval != FLT_OTEL_RET_OK) {
 		otelc_kv_destroy(&(instr_attr.attr), instr_attr.cnt);
 
 		OTELC_RETURN_INT(retval);
@@ -292,16 +336,17 @@ static int flt_otel_scope_run_instrument_record(struct stream *s, struct filter 
 
 		FLT_OTEL_DBG_CONF_SAMPLE_EXPR("sample expression ", expr);
 
-		if (sample_process(s->be, s->sess, s, dir | SMP_OPT_FINAL, expr->expr, &smp) == NULL) {
-			/* Data that may still arrive is not an error yet. */
-			if (FLT_OTEL_RT_CTX(f->ctx)->flag_partial && ((smp.flags & SMP_F_MAY_CHANGE) != 0)) {
-				OTELC_DBG(NOTICE, "instrument value '%s' not available yet", expr->fmt_expr);
+		rc = flt_otel_sample_fetch(s, f, dir, expr->expr, &smp);
 
-				otelc_kv_destroy(&(instr_attr.attr), instr_attr.cnt);
+		/* Data that may still arrive is not an error yet. */
+		if (rc == FLT_OTEL_RET_IGNORE) {
+			OTELC_DBG(NOTICE, "instrument value '%s' not available yet", expr->fmt_expr);
 
-				OTELC_RETURN_INT(FLT_OTEL_RET_IGNORE);
-			}
+			otelc_kv_destroy(&(instr_attr.attr), instr_attr.cnt);
 
+			OTELC_RETURN_INT(FLT_OTEL_RET_IGNORE);
+		}
+		else if (rc == FLT_OTEL_RET_ERROR) {
 			FLT_OTEL_ERR("failed to fetch instrument value '%s'", expr->fmt_expr);
 
 			retval = FLT_OTEL_RET_ERROR;
@@ -511,7 +556,7 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
 		if (conf_instr->type == OTELC_METRIC_INSTRUMENT_UPDATE) {
 			/* Do nothing. */
 		}
-		else if (flt_otel_cond_pass(conf_instr->cond, s, dir) == 0) {
+		else if (flt_otel_cond_pass(conf_instr->cond, s, f, dir) == 0) {
 			/* The line does not apply, so it registers nothing. */
 		}
 		else if (HA_ATOMIC_LOAD(&(conf_instr->ref->idx)) != OTELC_METRIC_INSTRUMENT_PENDING) {
@@ -534,6 +579,7 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
 			struct flt_otel_conf_instrument *instr = NULL, *cand;
 			struct flt_otel_conf_scope      *chain = scope;
 			bool                             flag_own = false;
+			enum acl_test_res                res;
 
 			OTELC_DBG(INFO, "update instrument '%s' -> '%s'", scope->id, conf_instr->id);
 			FLT_OTEL_DBG_CONF_INSTRUMENT("", conf_instr);
@@ -553,7 +599,7 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
 			}
 
 			/* Skipped when the if/unless condition does not pass. */
-			if (flt_otel_cond_pass(conf_instr->cond, s, dir) == 0)
+			if (flt_otel_cond_pass(conf_instr->cond, s, f, dir) == 0)
 				continue;
 
 			/*
@@ -577,11 +623,17 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
 			 * first-match rule: the first line whose condition
 			 * holds supplies the value, the bare line, always
 			 * the last one, being the default.  No matching
-			 * line leaves this update without a measurement.
+			 * line leaves this update without a measurement,
+			 * and so does a line that still misses data.
 			 */
 			list_for_each_entry(cand, &(chain->instruments), list)
-				if ((cand->type != OTELC_METRIC_INSTRUMENT_UPDATE) && (strcasecmp(cand->id, conf_instr->id) == 0) && (flt_otel_cond_pass(cand->cond, s, dir) != 0)) {
-					instr = cand;
+				if ((cand->type != OTELC_METRIC_INSTRUMENT_UPDATE) && (strcasecmp(cand->id, conf_instr->id) == 0)) {
+					res = flt_otel_cond_test(cand->cond, s, f, dir);
+					if (res == ACL_TEST_FAIL)
+						continue;
+
+					if (res == ACL_TEST_PASS)
+						instr = cand;
 
 					break;
 				}
@@ -659,9 +711,9 @@ static int flt_otel_scope_run_instrument(struct stream *s, struct filter *f, uin
  *   optional 'if'/'unless' condition passes, evaluates the sample expressions
  *   into a body string, resolves the optional span reference against the
  *   runtime context, and emits the log record via the logger's log_span
- *   operation.  A record whose body evaluation fails is not emitted.  Inside an
- *   'otel-group' action that HAProxy may call again, a body fetch that misses
- *   data still to arrive is not an error.
+ *   operation.  A record whose body evaluation fails is not emitted.  In a
+ *   partial 'otel-group' pass, a record with a body, an attribute or a time
+ *   that is not available yet is held back without an error.
  *
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
@@ -699,7 +751,7 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 			continue;
 
 		/* Skip if the record's if/unless condition does not pass. */
-		if (flt_otel_cond_pass(conf_log->cond, s, dir) == 0)
+		if (flt_otel_cond_pass(conf_log->cond, s, f, dir) == 0)
 			continue;
 
 		FLT_OTEL_TRACE_STATE("processing log record", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_log->id);
@@ -712,10 +764,16 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 
 			OTELC_DBG(DEBUG, "adding log-record attribute '%s' -> '%s'", sample->key, sample->fmt_string);
 
-			if (flt_otel_sample_eval(s, dir, sample, true, &attr_value, err) == FLT_OTEL_RET_ERROR) {
+			rc = flt_otel_sample_eval(s, f, dir, sample, true, &attr_value, err);
+			if (rc == FLT_OTEL_RET_ERROR) {
 				retval = FLT_OTEL_RET_ERROR;
 
 				continue;
+			}
+			else if (rc == FLT_OTEL_RET_IGNORE) {
+				flag_skip = true;
+
+				break;
 			}
 
 			if (flt_otel_sample_add_kv(&log_attr, sample->key, &attr_value) == FLT_OTEL_RET_ERROR) {
@@ -724,6 +782,15 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 
 				retval = FLT_OTEL_RET_ERROR;
 			}
+		}
+
+		/* An attribute not available yet holds the record back. */
+		if (flag_skip) {
+			FLT_OTEL_TRACE_STATE("log record skipped, attribute not available yet", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_log->id);
+
+			otelc_kv_destroy(&(log_attr.attr), log_attr.cnt);
+
+			continue;
 		}
 
 		/* The samples list has exactly one entry. */
@@ -747,9 +814,10 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 			list_for_each_entry(expr, &(sample->exprs), list) {
 				(void)memset(&smp, 0, sizeof(smp));
 
-				if (sample_process(s->be, s->sess, s, dir | SMP_OPT_FINAL, expr->expr, &smp) == NULL) {
+				rc = flt_otel_sample_fetch(s, f, dir, expr->expr, &smp);
+				if (rc != FLT_OTEL_RET_OK) {
 					/* Data that may still arrive is not an error yet. */
-					if (FLT_OTEL_RT_CTX(f->ctx)->flag_partial && ((smp.flags & SMP_F_MAY_CHANGE) != 0)) {
+					if (rc == FLT_OTEL_RET_IGNORE) {
 						OTELC_DBG(NOTICE, "log-record body '%s' not available yet", expr->fmt_expr);
 						FLT_OTEL_TRACE_STATE("log record skipped, body not available yet", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_log->id);
 					} else {
@@ -831,8 +899,21 @@ static int flt_otel_scope_run_log_record(struct stream *s, struct filter *f, uin
 
 			time_sample = LIST_NEXT(&(conf_log->time), typeof(time_sample), list);
 
-			if (flt_otel_sample_eval_time(s, dir, time_sample, &ts_log, err) == 1)
+			rc = flt_otel_sample_eval_time(s, f, dir, time_sample, &ts_log, err);
+			if (rc == FLT_OTEL_RET_OK)
 				ts_ptr = &ts_log;
+			else if (rc == FLT_OTEL_RET_IGNORE)
+				flag_skip = true;
+		}
+
+		/* A time that is not available yet holds the record back. */
+		if (flag_skip) {
+			FLT_OTEL_TRACE_STATE("log record skipped, time not available yet", FLT_OTEL_EV_ACTION, s, f->config, scope, conf_log->id);
+
+			otelc_kv_destroy(&(log_attr.attr), log_attr.cnt);
+			flt_otel_trash_free(&buffer);
+
+			continue;
 		}
 
 		if (OTELC_OPS(logger, log_span, conf_log->severity, conf_log->event_id, conf_log->event_name, otel_span, ts_ptr, ts, log_attr.attr, log_attr.cnt, "%s", buffer->area) == OTELC_RET_ERROR) {
@@ -929,10 +1010,11 @@ static int flt_otel_scope_span_start(struct filter *f, struct flt_otel_scope_spa
  *   flt_otel_scope_span_samples - span attribute, event and status evaluation
  *
  * SYNOPSIS
- *   static int flt_otel_scope_span_samples(struct stream *s, uint dir, struct flt_otel_conf_span *conf_span, struct flt_otel_scope_data *data, char **err)
+ *   static int flt_otel_scope_span_samples(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_span *conf_span, struct flt_otel_scope_data *data, char **err)
  *
  * ARGUMENTS
  *   s         - the stream providing the sample context
+ *   f         - the filter instance
  *   dir       - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   conf_span - the span configuration
  *   data      - the scope data the evaluated samples are collected into
@@ -943,42 +1025,57 @@ static int flt_otel_scope_span_start(struct filter *f, struct flt_otel_scope_spa
  *   condition holds and collects the results in <data>.  A span has a single
  *   status: several status lines may be defined, each with a condition, and
  *   the first whose condition holds is applied while the remaining lines are
- *   skipped.  The baggage samples are evaluated by the caller because they
- *   are needed whatever the sampling decision was.
+ *   skipped.  A status line whose condition still misses data leaves the status
+ *   alone in that pass, and such an event line holds its event back.  The
+ *   baggage samples are evaluated by the caller because they are needed
+ *   whatever the sampling decision was.
  *
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
  */
-static int flt_otel_scope_span_samples(struct stream *s, uint dir, struct flt_otel_conf_span *conf_span, struct flt_otel_scope_data *data, char **err)
+static int flt_otel_scope_span_samples(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_span *conf_span, struct flt_otel_scope_data *data, char **err)
 {
 	struct flt_otel_conf_sample *sample;
+	enum acl_test_res            res;
 	int                          retval = FLT_OTEL_RET_OK;
 
-	OTELC_FUNC("%p, %u, %p, %p, %p:%p", s, dir, conf_span, data, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p, %p:%p", s, f, dir, conf_span, data, OTELC_DPTR_ARGS(err));
 
 	list_for_each_entry(sample, &(conf_span->attributes), list) {
-		if (flt_otel_cond_pass(sample->cond, s, dir) == 0)
+		if (flt_otel_cond_pass(sample->cond, s, f, dir) == 0)
 			continue;
 
-		if (flt_otel_cond_taken(s, dir, &(conf_span->attributes), sample) != 0)
+		if (flt_otel_cond_taken(s, f, dir, &(conf_span->attributes), sample) != 0)
 			continue;
 
 		OTELC_DBG(DEBUG, "adding attribute '%s' -> '%s'", sample->key, sample->fmt_string);
 
-		if (flt_otel_sample_add(s, dir, sample, data, FLT_OTEL_EVENT_SAMPLE_ATTRIBUTE, err) == FLT_OTEL_RET_ERROR)
+		if (flt_otel_sample_add(s, f, dir, sample, data, FLT_OTEL_EVENT_SAMPLE_ATTRIBUTE, err) == FLT_OTEL_RET_ERROR)
 			retval = FLT_OTEL_RET_ERROR;
 	}
 
 	list_for_each_entry(sample, &(conf_span->events), list) {
-		if (flt_otel_cond_pass(sample->cond, s, dir) == 0)
+		res = flt_otel_cond_test(sample->cond, s, f, dir);
+		if (res == ACL_TEST_FAIL)
 			continue;
 
-		if (flt_otel_cond_taken(s, dir, &(conf_span->events), sample) != 0)
+		if (flt_otel_cond_taken(s, f, dir, &(conf_span->events), sample) != 0)
 			continue;
+
+		/* A line that still misses data holds its event back. */
+		if (res == ACL_TEST_MISS) {
+			if (flt_otel_sample_add_event(s, f, dir, &(data->events), sample, NULL, err) == FLT_OTEL_RET_ERROR) {
+				FLT_OTEL_ERR_NOMEM();
+
+				retval = FLT_OTEL_RET_ERROR;
+			}
+
+			continue;
+		}
 
 		OTELC_DBG(DEBUG, "adding event '%s' -> '%s'", sample->key, sample->fmt_string);
 
-		if (flt_otel_sample_add(s, dir, sample, data, FLT_OTEL_EVENT_SAMPLE_EVENT, err) == FLT_OTEL_RET_ERROR)
+		if (flt_otel_sample_add(s, f, dir, sample, data, FLT_OTEL_EVENT_SAMPLE_EVENT, err) == FLT_OTEL_RET_ERROR)
 			retval = FLT_OTEL_RET_ERROR;
 	}
 
@@ -988,12 +1085,17 @@ static int flt_otel_scope_span_samples(struct stream *s, uint dir, struct flt_ot
 	 * and the remaining lines are skipped.
 	 */
 	list_for_each_entry(sample, &(conf_span->statuses), list) {
-		if (flt_otel_cond_pass(sample->cond, s, dir) == 0)
+		res = flt_otel_cond_test(sample->cond, s, f, dir);
+		if (res == ACL_TEST_FAIL)
 			continue;
+
+		/* A line that still misses data leaves the status alone. */
+		if (res == ACL_TEST_MISS)
+			break;
 
 		OTELC_DBG(DEBUG, "adding status '%s' -> '%s'", sample->key, OTELC_STR_ARG(sample->fmt_string));
 
-		if (flt_otel_sample_add(s, dir, sample, data, FLT_OTEL_EVENT_SAMPLE_STATUS, err) == FLT_OTEL_RET_ERROR)
+		if (flt_otel_sample_add(s, f, dir, sample, data, FLT_OTEL_EVENT_SAMPLE_STATUS, err) == FLT_OTEL_RET_ERROR)
 			retval = FLT_OTEL_RET_ERROR;
 
 		break;
@@ -1026,14 +1128,15 @@ static int flt_otel_scope_span_samples(struct stream *s, uint dir, struct flt_ot
  *   Executes a single span created by flt_otel_scope_span_start(): adds links,
  *   baggage, attributes, events and status from <data>, then injects the span
  *   context into HTTP headers or HAProxy variables if configured in
- *   <conf_span>.
+ *   <conf_span>.  In a partial 'otel-group' pass, an event that is held back
+ *   or an exception with a sample that is not available yet is not recorded.
  *
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
  */
 static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct channel *chn, uint dir, struct flt_otel_scope_span *span, struct flt_otel_scope_data *data, struct flt_otel_conf_span *conf_span, const struct timespec *ts_steady, const struct timespec *ts_system, char **err)
 {
-	int  retval = FLT_OTEL_RET_OK;
+	int  rc, retval = FLT_OTEL_RET_OK;
 	bool flag_err;
 
 	OTELC_FUNC("%p, %p, %p, %u, %p, %p, %p, %p, %p, %p:%p", s, f, chn, dir, span, data, conf_span, ts_steady, ts_system, OTELC_DPTR_ARGS(err));
@@ -1071,6 +1174,10 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
 		struct flt_otel_scope_data_event *event;
 
 		list_for_each_entry_rev(event, &(data->events), list) {
+			/* An event that waits for missing data is held back. */
+			if (event->hold)
+				continue;
+
 			FLT_OTEL_DBG_SCOPE_DATA_EVENT("adding event ", *event);
 
 			if (OTELC_OPS(span->span, add_event_kv_n, event->name, event->ts_set ? &(event->ts) : ts_system, event->attr, event->cnt) == -1)
@@ -1092,8 +1199,9 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
 			struct flt_otel_scope_data_kv   exc_attr;
 			struct otelc_value              msg_value;
 			const char                     *message = NULL;
+			bool                            flag_skip = false;
 
-			if (flt_otel_cond_pass(conf_exc->cond, s, dir) == 0)
+			if (flt_otel_cond_pass(conf_exc->cond, s, f, dir) == 0)
 				continue;
 
 			(void)memset(&exc_attr, 0, sizeof(exc_attr));
@@ -1103,8 +1211,11 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
 			if (!LIST_ISEMPTY(&(conf_exc->message))) {
 				exc_sample = LIST_NEXT(&(conf_exc->message), typeof(exc_sample), list);
 
-				if (flt_otel_sample_eval(s, dir, exc_sample, false, &msg_value, err) == FLT_OTEL_RET_ERROR)
+				rc = flt_otel_sample_eval(s, f, dir, exc_sample, false, &msg_value, err);
+				if (rc == FLT_OTEL_RET_ERROR)
 					retval = FLT_OTEL_RET_ERROR;
+				else if (rc == FLT_OTEL_RET_IGNORE)
+					flag_skip = true;
 				else
 					message = OTELC_VALUE_STR(&msg_value);
 			}
@@ -1113,10 +1224,16 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
 			list_for_each_entry(exc_sample, &(conf_exc->attributes), list) {
 				struct otelc_value attr_value;
 
-				if (flt_otel_sample_eval(s, dir, exc_sample, true, &attr_value, err) == FLT_OTEL_RET_ERROR) {
+				rc = flt_otel_sample_eval(s, f, dir, exc_sample, true, &attr_value, err);
+				if (rc == FLT_OTEL_RET_ERROR) {
 					retval = FLT_OTEL_RET_ERROR;
 
 					continue;
+				}
+				else if (rc == FLT_OTEL_RET_IGNORE) {
+					flag_skip = true;
+
+					break;
 				}
 
 				if (flt_otel_sample_add_kv(&exc_attr, exc_sample->key, &attr_value) == FLT_OTEL_RET_ERROR) {
@@ -1127,10 +1244,15 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
 				}
 			}
 
-			OTELC_DBG(DEBUG, "recording exception '%s' -> '%s'", conf_exc->type, OTELC_STR_ARG(message));
+			/* An exception missing a sample is held back. */
+			if (flag_skip) {
+				OTELC_DBG(NOTICE, "exception '%s' not available yet", conf_exc->type);
+			} else {
+				OTELC_DBG(DEBUG, "recording exception '%s' -> '%s'", conf_exc->type, OTELC_STR_ARG(message));
 
-			if (OTELC_OPS(span->span, record_exception, conf_exc->type, message, NULL, ts_system, exc_attr.attr, exc_attr.cnt) == -1)
-				retval = FLT_OTEL_RET_ERROR;
+				if (OTELC_OPS(span->span, record_exception, conf_exc->type, message, NULL, ts_system, exc_attr.attr, exc_attr.cnt) == -1)
+					retval = FLT_OTEL_RET_ERROR;
+			}
 
 			if (msg_value.u_type == OTELC_VALUE_DATA)
 				OTELC_SFREE(msg_value.u.value_data);
@@ -1188,10 +1310,11 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
  *   flt_otel_scope_run_set_var - scope set-var processor
  *
  * SYNOPSIS
- *   static int flt_otel_scope_run_set_var(struct stream *s, uint dir, struct flt_otel_conf_scope *scope, char **err)
+ *   static int flt_otel_scope_run_set_var(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_scope *scope, char **err)
  *
  * ARGUMENTS
  *   s     - the stream providing the sample context
+ *   f     - the filter instance
  *   dir   - the sample fetch direction (SMP_OPT_DIR_REQ/RES)
  *   scope - the scope configuration containing the set-var list
  *   err   - indirect pointer to error message string
@@ -1199,31 +1322,34 @@ static int flt_otel_scope_run_span(struct stream *s, struct filter *f, struct ch
  * DESCRIPTION
  *   Evaluates each set-var directive of <scope> and stores the resulting string
  *   into the named HAProxy variable via flt_otel_var_set_byname().  The value is
- *   produced by flt_otel_sample_eval() in string form.
+ *   produced by flt_otel_sample_eval() in string form.  A sample that is not
+ *   available yet, in a partial 'otel-group' pass, leaves its variable alone.
  *
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
  */
-static int flt_otel_scope_run_set_var(struct stream *s, uint dir, struct flt_otel_conf_scope *scope, char **err)
+static int flt_otel_scope_run_set_var(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_scope *scope, char **err)
 {
 	struct flt_otel_conf_sample *sample;
-	int                          retval = FLT_OTEL_RET_OK;
+	int                          rc, retval = FLT_OTEL_RET_OK;
 
-	OTELC_FUNC("%p, %u, %p, %p:%p", s, dir, scope, OTELC_DPTR_ARGS(err));
+	OTELC_FUNC("%p, %p, %u, %p, %p:%p", s, f, dir, scope, OTELC_DPTR_ARGS(err));
 
 	list_for_each_entry(sample, &(scope->set_vars), list) {
 		struct otelc_value value;
 
-		if (flt_otel_cond_pass(sample->cond, s, dir) == 0)
+		if (flt_otel_cond_pass(sample->cond, s, f, dir) == 0)
 			continue;
 
-		if (flt_otel_cond_taken(s, dir, &(scope->set_vars), sample) != 0)
+		if (flt_otel_cond_taken(s, f, dir, &(scope->set_vars), sample) != 0)
 			continue;
 
 		OTELC_DBG(DEBUG, "set-var '%s' -> '%s'", sample->key, sample->fmt_string);
 
-		if (flt_otel_sample_eval(s, dir, sample, false, &value, err) == FLT_OTEL_RET_ERROR) {
-			retval = FLT_OTEL_RET_ERROR;
+		rc = flt_otel_sample_eval(s, f, dir, sample, false, &value, err);
+		if (rc != FLT_OTEL_RET_OK) {
+			if (rc == FLT_OTEL_RET_ERROR)
+				retval = FLT_OTEL_RET_ERROR;
 
 			continue;
 		}
@@ -1282,15 +1408,15 @@ static int flt_otel_scope_run_set_var_ctx(struct stream *s, struct filter *f, ui
 		struct flt_otel_conf_set_var_ctx *prev_ctx;
 		bool                              flag_taken = false;
 
-		if (flt_otel_cond_pass(conf_set_var_ctx->cond, s, dir) == 0)
+		if (flt_otel_cond_pass(conf_set_var_ctx->cond, s, f, dir) == 0)
 			continue;
 
-		/* First-match per variable: an earlier passing line wins. */
+		/* An earlier line of the variable wins unless it fails. */
 		list_for_each_entry(prev_ctx, &(scope->set_var_ctxs), list) {
 			if (prev_ctx == conf_set_var_ctx)
 				break;
 
-			if (FLT_OTEL_CONF_STR_CMP(prev_ctx->name, conf_set_var_ctx->name) && (flt_otel_cond_pass(prev_ctx->cond, s, dir) != 0)) {
+			if (FLT_OTEL_CONF_STR_CMP(prev_ctx->name, conf_set_var_ctx->name) && (flt_otel_cond_test(prev_ctx->cond, s, f, dir) != ACL_TEST_FAIL)) {
 				flag_taken = true;
 
 				break;
@@ -1361,6 +1487,8 @@ static int flt_otel_scope_run_set_var_ctx(struct stream *s, struct filter *f, ui
  *   spans.  With 'require-context' set on the instrumentation, the scope's
  *   outputs are held back until a valid upstream context has been extracted,
  *   and a scope whose extracts all miss disables the filter for the stream.
+ *   In a partial 'otel-group' pass, a link with an attribute that is not
+ *   available yet is held back.
  *
  * RETURN VALUE
  *   Returns FLT_OTEL_RET_OK on success, FLT_OTEL_RET_ERROR on failure.
@@ -1410,7 +1538,7 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 
 	/* Evaluate the scope's ACL condition; skip this scope on mismatch. */
 	if (conf_scope->cond != NULL) {
-		int rc = flt_otel_cond_pass(conf_scope->cond, s, dir);
+		int rc = flt_otel_cond_pass(conf_scope->cond, s, f, dir);
 
 		OTELC_DBG(DEBUG, "the ACL rule %s", rc ? "matches" : "does not match");
 
@@ -1503,7 +1631,7 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 	if (!LIST_ISEMPTY(&(conf_scope->set_vars))) {
 		FLT_OTEL_TRACE_STATE("processing set-var actions", FLT_OTEL_EV_SCOPE, s, f->config, conf_scope);
 
-		if (flt_otel_scope_run_set_var(s, dir, conf_scope, err) == FLT_OTEL_RET_ERROR)
+		if (flt_otel_scope_run_set_var(s, f, dir, conf_scope, err) == FLT_OTEL_RET_ERROR)
 			retval = FLT_OTEL_RET_ERROR;
 	}
 
@@ -1556,8 +1684,10 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 				struct flt_otel_scope_span      *sc_span;
 				struct flt_otel_scope_context   *sc_ctx;
 				struct flt_otel_conf_sample     *conf_attr;
+				int                              rc;
+				bool                             flag_skip = false;
 
-				if (flt_otel_cond_pass(conf_link->cond, s, dir) == 0)
+				if (flt_otel_cond_pass(conf_link->cond, s, f, dir) == 0)
 					continue;
 
 				/* Try to find a matching span first. */
@@ -1594,9 +1724,27 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 				data_link->span    = link_span;
 				data_link->context = link_ctx;
 
-				list_for_each_entry(conf_attr, &(conf_link->attributes), list)
-					if (flt_otel_sample_add_attr(s, dir, conf_attr, &(data_link->attributes), err) == FLT_OTEL_RET_ERROR)
+				list_for_each_entry(conf_attr, &(conf_link->attributes), list) {
+					rc = flt_otel_sample_add_attr(s, f, dir, conf_attr, &(data_link->attributes), err);
+					if (rc == FLT_OTEL_RET_ERROR) {
 						retval = FLT_OTEL_RET_ERROR;
+					}
+					else if (rc == FLT_OTEL_RET_IGNORE) {
+						flag_skip = true;
+
+						break;
+					}
+				}
+
+				/* A link missing an attribute is held back. */
+				if (flag_skip) {
+					OTELC_DBG(NOTICE, "link '%s' not available yet", conf_link->ref);
+
+					otelc_kv_destroy(&(data_link->attributes.attr), data_link->attributes.cnt);
+					OTELC_SFREE(data_link);
+
+					continue;
+				}
 
 				LIST_APPEND(&(data.links), &(data_link->list));
 
@@ -1609,7 +1757,7 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 		 * nothing are dropped by the SDK, so they are not evaluated.
 		 */
 		if (!span->flag_norec)
-			if (flt_otel_scope_span_samples(s, dir, conf_span, &data, err) == FLT_OTEL_RET_ERROR)
+			if (flt_otel_scope_span_samples(s, f, dir, conf_span, &data, err) == FLT_OTEL_RET_ERROR)
 				retval = FLT_OTEL_RET_ERROR;
 
 		/*
@@ -1618,15 +1766,15 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 		 * even on a span that records nothing.
 		 */
 		list_for_each_entry(sample, &(conf_span->baggages), list) {
-			if (flt_otel_cond_pass(sample->cond, s, dir) == 0)
+			if (flt_otel_cond_pass(sample->cond, s, f, dir) == 0)
 				continue;
 
-			if (flt_otel_cond_taken(s, dir, &(conf_span->baggages), sample) != 0)
+			if (flt_otel_cond_taken(s, f, dir, &(conf_span->baggages), sample) != 0)
 				continue;
 
 			OTELC_DBG(DEBUG, "adding baggage '%s' -> '%s'", sample->key, sample->fmt_string);
 
-			if (flt_otel_sample_add(s, dir, sample, &data, FLT_OTEL_EVENT_SAMPLE_BAGGAGE, err) == FLT_OTEL_RET_ERROR)
+			if (flt_otel_sample_add(s, f, dir, sample, &data, FLT_OTEL_EVENT_SAMPLE_BAGGAGE, err) == FLT_OTEL_RET_ERROR)
 				retval = FLT_OTEL_RET_ERROR;
 		}
 
@@ -1660,12 +1808,12 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 	list_for_each_entry(unset_var, &(conf_scope->unset_vars), list) {
 		struct flt_otel_conf_str *var;
 
-		if (flt_otel_cond_pass(unset_var->cond, s, dir) == 0)
+		if (flt_otel_cond_pass(unset_var->cond, s, f, dir) == 0)
 			continue;
 
 		list_for_each_entry(var, &(unset_var->vars), list) {
 			/* First-match per variable: an earlier passing line wins. */
-			if (flt_otel_unset_var_taken(s, dir, &(conf_scope->unset_vars), unset_var, var->str) != 0)
+			if (flt_otel_unset_var_taken(s, f, dir, &(conf_scope->unset_vars), unset_var, var->str) != 0)
 				continue;
 
 			FLT_OTEL_TRACE_STATE("processing unset-var action", FLT_OTEL_EV_ACTION, s, f->config, conf_scope, var->str);
@@ -1689,7 +1837,7 @@ int flt_otel_scope_run(struct stream *s, struct filter *f, struct channel *chn, 
 	 */
 	if (conf_scope->flag_stop)
 		list_for_each_entry(conf_stop, &(conf_scope->stops), list)
-			if (flt_otel_cond_pass(conf_stop->cond, s, dir) != 0) {
+			if (flt_otel_cond_pass(conf_stop->cond, s, f, dir) != 0) {
 				flag_stop = 1;
 
 				break;

@@ -221,9 +221,16 @@ Event dispatching, metrics recording and scope/span execution engine.
       produces no further telemetry; the debug build logs the reason and counts
       the disabling.
 
-  flt_otel_cond_pass
+  flt_otel_cond_test
       Evaluates an optional if/unless ACL condition against the stream,
-      honouring the 'unless' polarity; a NULL condition always passes.
+      honouring the 'unless' polarity; a NULL condition always passes.  A
+      condition that still misses data, which only an 'otel-group' action that
+      HAProxy may call again can report, is settled in neither polarity and is
+      reported as a miss.
+
+  flt_otel_cond_pass
+      Reduces the result of flt_otel_cond_test() to a yes or no for the callers
+      that only ask whether an action runs; a miss counts as a no.
 
   flt_otel_cond_taken
       Implements the first-match rule for a sample key that is written on more
@@ -231,12 +238,14 @@ Event dispatching, metrics recording and scope/span execution engine.
       whether an earlier line of the same key has already taken it, in which
       case the given line is skipped by the caller.  Event lines are compared
       within one event name only, that name being carried in the extra data.
+      An earlier line whose condition still misses data takes the key as well.
 
   flt_otel_unset_var_taken
       Implements the first-match rule for a variable name that is written on
       more than one unset-var line: it scans the lines preceding the given one
       and reports whether an earlier line whose condition holds already names
-      the variable, in which case the name is skipped by the caller.
+      the variable, in which case the name is skipped by the caller.  A line
+      whose condition still misses data counts as one that holds.
 
   flt_otel_scope_run_instrument_record
       Records a measurement for a synchronous metric instrument.  Evaluates
@@ -244,7 +253,7 @@ Event dispatching, metrics recording and scope/span execution engine.
       flt_otel_sample_add_kv(), evaluates the sample expression from the
       create-form instrument (instr_ref), and submits the value to the meter
       via update_instrument_kv_n().  Inside an 'otel-group' action that HAProxy
-      may call again, a value fetch that misses data still to arrive records
+      may call again, a value or an attribute that is not available yet records
       nothing and is not an error.
 
   flt_otel_scope_instrument_create
@@ -289,13 +298,14 @@ Event dispatching, metrics recording and scope/span execution engine.
       wall-clock value is always passed as the observed timestamp.  A missing
       span is non-fatal -- the record is emitted without span correlation.
       A record whose 'if'/'unless' condition does not pass is skipped.  Inside
-      an 'otel-group' action that HAProxy may call again, a body fetch that
-      misses data still to arrive skips the record without an error.
+      an 'otel-group' action that HAProxy may call again, a body, an attribute
+      or a time that is not available yet holds the record back and is no error.
 
   flt_otel_scope_run_set_var
       Processes a scope's set-var directives: evaluates each sample expression
       in string form and stores the result into the named HAProxy variable via
-      flt_otel_var_set_byname().
+      flt_otel_var_set_byname().  Inside an 'otel-group' action that HAProxy may
+      call again, a sample that is not available yet leaves its variable alone.
 
   flt_otel_scope_run_set_var_ctx
       Processes a scope's set-var-ctx directives: resolves the referenced span
@@ -314,12 +324,15 @@ Event dispatching, metrics recording and scope/span execution engine.
       condition holds, and collects the results for the span applier.  A span
       has a single status, so the first status line whose condition holds is
       the one applied; the baggage samples are evaluated by the caller, which
-      needs them whatever the sampling decision was.
+      needs them whatever the sampling decision was.  An event is held back by a
+      line whose condition still misses data.
 
   flt_otel_scope_run_span
       Executes a single span: creates the OTel span on first call, adds links,
       baggage, attributes, events and status, then injects the context into HTTP
-      headers or HAProxy variables.
+      headers or HAProxy variables.  Inside an 'otel-group' action that HAProxy
+      may call again, an event that is held back or an exception with a sample
+      that is not available yet is not recorded.
 
   flt_otel_scope_run
       Executes a complete scope: evaluates ACL conditions, extracts contexts,
@@ -327,6 +340,8 @@ Event dispatching, metrics recording and scope/span execution engine.
       expressions), calls flt_otel_scope_run_span for each, processes metric
       instruments via flt_otel_scope_run_instrument(), emits log records via
       flt_otel_scope_run_log_record(), then marks and finishes completed spans.
+      Inside an 'otel-group' action that HAProxy may call again, a link with an
+      attribute that is not available yet is held back.
 
   flt_otel_event_run
       Top-level event dispatcher.  Called from filter callbacks, iterates over
@@ -1173,7 +1188,9 @@ Utility and conversion functions.
 
   flt_otel_sample_add_event
       Adds a sample value as a span event attribute.  Groups attributes by event
-      name; dynamically grows the attribute array.
+      name; dynamically grows the attribute array.  A 'time' sample that is not
+      available yet marks the event as held back, as does a call made without a
+      value.
 
   flt_otel_sample_set_status
       Sets the span status code and description from sample data.
@@ -1185,26 +1202,35 @@ Utility and conversion functions.
   flt_otel_sample_add_attr
       Evaluates a sample definition and appends the result to a given key-value
       array.  Used for attributes not held in the scope data directly, such as
-      span link attributes.
+      span link attributes.  A sample that is not available yet appends nothing.
+
+  flt_otel_sample_fetch
+      Fetches one sample expression, as a final fetch unless the filter runs an
+      'otel-group' action that HAProxy may call again.  In such a call a sample
+      that may still change is reported as not available yet when its fetch
+      failed or when it reads the request or response data; a fetch such as
+      date() or rand(), whose value differs on every call, is used as it is.
 
   flt_otel_sample_eval
       Evaluates all sample expressions for a configured sample definition and
       stores the result in an otelc_value.  Supports both log-format and bare
       sample expression paths.  When flag_native is true and the sample has
       exactly one expression, the native HAProxy sample type is preserved;
-      otherwise results are concatenated into a string.
+      otherwise results are concatenated into a string.  A sample that is not
+      available yet ends the evaluation without a value.
 
   flt_otel_sample_eval_time
       Evaluates a 'time' sample and converts the numeric result into a struct
-      timespec using the unit in the sample's extra data.  Returns 1 when a
-      valid timestamp was produced, 0 otherwise.
+      timespec using the unit in the sample's extra data.  A sample that is not
+      available yet is reported apart from a value that was rejected.
 
   flt_otel_sample_add
       Top-level sample evaluator and dispatcher.  Calls flt_otel_sample_eval()
       to evaluate the sample, then dispatches the result to the appropriate
       handler (attribute, event, baggage, status).  A baggage pair whose sample
       produced an empty value is left out, the wrapper refusing such a value and
-      dropping the pairs of the span already set with it.
+      dropping the pairs of the span already set with it.  A sample that is not
+      available yet is left out too, and it holds its event back.
 
   flt_otel_baggage_value
       Scans a comma-separated W3C baggage carrier for the entry with the given

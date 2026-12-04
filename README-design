@@ -439,7 +439,9 @@ sample to an otelc_value, it dispatches based on type:
        Groups attributes by event name; creates a new flt_otel_scope_data_event
        node if the event name is not yet present.  A sample's 'time' clause
        fills the node's ts field and sets ts_set, overriding the span timestamp
-       at emission.
+       at emission.  A sample or a 'time' that is not available yet sets hold,
+       as does a line whose condition still misses data, and the event is then
+       skipped at emission.
 
   FLT_OTEL_EVENT_SAMPLE_STATUS
     -> flt_otel_sample_set_status(&data->status, sample, &value, err)

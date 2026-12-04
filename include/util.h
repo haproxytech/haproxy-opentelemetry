@@ -144,20 +144,26 @@ int         flt_otel_sample_to_str(const struct sample_data *data, char *value, 
 /* Convert sample data to an OTel value. */
 int         flt_otel_sample_to_value(const char *key, const struct sample_data *data, struct otelc_value *value, char **err);
 
+/* Add a sample value to a span event, or hold the event back. */
+int         flt_otel_sample_add_event(struct stream *s, struct filter *f, uint dir, struct list *events, struct flt_otel_conf_sample *sample, const struct otelc_value *value, char **err);
+
 /* Add a key-value pair to a growable key-value array. */
 int         flt_otel_sample_add_kv(struct flt_otel_scope_data_kv *kv, const char *key, const struct otelc_value *value);
 
+/* Fetch a sample expression, final or not as the running pass requires. */
+int         flt_otel_sample_fetch(struct stream *s, struct filter *f, uint dir, struct sample_expr *expr, struct sample *smp);
+
 /* Evaluate a sample definition and add the result to a key-value array. */
-int         flt_otel_sample_add_attr(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data_kv *kv, char **err);
+int         flt_otel_sample_add_attr(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data_kv *kv, char **err);
 
 /* Evaluate a sample definition into an OTel value. */
-int         flt_otel_sample_eval(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, bool flag_native, struct otelc_value *value, char **err);
+int         flt_otel_sample_eval(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, bool flag_native, struct otelc_value *value, char **err);
 
 /* Evaluate a 'time' sample expression into a struct timespec. */
-int         flt_otel_sample_eval_time(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct timespec *ts, char **err);
+int         flt_otel_sample_eval_time(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct timespec *ts, char **err);
 
 /* Evaluate a sample expression and add the result to scope data. */
-int         flt_otel_sample_add(struct stream *s, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data *data, int type, char **err);
+int         flt_otel_sample_add(struct stream *s, struct filter *f, uint dir, struct flt_otel_conf_sample *sample, struct flt_otel_scope_data *data, int type, char **err);
 
 /* Render a field of an OTel span or context as a string. */
 int         flt_otel_ctx_field_to_str(const struct otelc_span *span, const struct otelc_span_context *context, const char *baggage, int field, const char *field_key, char *value, size_t size, char **err);
