@@ -11,6 +11,12 @@
 
 #define FLT_OTEL_RT_CTX(p)                   ((struct flt_otel_runtime_context *)(p))
 
+/* Fetch options: final data, except in a partial 'otel-group' pass. */
+#define FLT_OTEL_SMP_OPT(f,d)                ((d) | (FLT_OTEL_RT_CTX((f)->ctx)->flag_partial ? 0 : SMP_OPT_FINAL))
+
+/* Fetches reading the channel data, which such a pass may see incomplete. */
+#define FLT_OTEL_SMP_USE_DATA                (SMP_USE_L6REQ | SMP_USE_L6RES | SMP_USE_HTTP_ANY)
+
 #define FLT_OTEL_DBG_SCOPE_SPAN(h,p)                                     \
 	OTELC_DBG(DEBUG, h "%p:{ '%s' %zu %u %hhu %hhu %p %p %p }", (p), \
 	          FLT_OTEL_STR_HDR_ARGS(p, id), (p)->smp_opt_dir,        \
@@ -23,9 +29,10 @@
 	          (p)->flag_finish, (p)->context, OTELC_STR_ARG((p)->baggage))
 
 #define FLT_OTEL_DBG_SCOPE_DATA_EVENT(h,p)                                   \
-	OTELC_DBG(DEBUG, h "%p:{ '%s' %p %zu %zu %hhu %ld.%09ld %s }", &(p), \
-	          (p).name, (p).attr, (p).cnt, (p).size, (p).ts_set,         \
-	          OTELC_TV_ARGS(&((p).ts)), flt_otel_list_dump(&((p).list)))
+	OTELC_DBG(DEBUG, h "%p:{ '%s' %p %zu %zu %hhu %ld.%09ld %hhu %s }",  \
+	          &(p), (p).name, (p).attr, (p).cnt, (p).size, (p).ts_set,   \
+	          OTELC_TV_ARGS(&((p).ts)), (p).hold,                        \
+	          flt_otel_list_dump(&((p).list)))
 
 #define FLT_OTEL_DBG_SCOPE_DATA_STATUS(h,p) \
 	OTELC_DBG(DEBUG, h "%p:{ %d '%s' }", (p), (p)->code, OTELC_STR_ARG((p)->description))
@@ -68,6 +75,7 @@ struct flt_otel_scope_data_event {
 	size_t           size;   /* Total number of array elements. */
 	struct timespec  ts;     /* Per-event timestamp (valid when ts_set). */
 	bool             ts_set; /* Whether a per-event timestamp is set. */
+	bool             hold;   /* Whether the event waits for missing data. */
 	struct list      list;   /* Used to chain this structure. */
 };
 
