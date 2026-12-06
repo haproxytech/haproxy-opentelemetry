@@ -60,6 +60,9 @@ sections or other defaults sections inherit from it.  It also rejects a proxy
 that mixes the legacy declaration with 'filter-*' directives, inherited ones
 included.
 
+Section 2.1 of README-configuration puts these declarations and the legacy line
+into one complete configuration, and lists the combinations HAProxy rejects.
+
 For runtime creation, the relevant change is that 'add backend' copies OTel
 class instances from named defaults, and the new backend then initializes its
 own copies.  The class API adds no SDK thread pool and does not lift HAProxy's

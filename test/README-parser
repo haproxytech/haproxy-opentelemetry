@@ -205,6 +205,9 @@ the class line, and the override of an instance a defaults section declares,
 refused while another proxy keeps the inherited copy and is accepted once no
 proxy does.
 
+Section 2.1 of README-configuration puts these declarations and the legacy line
+into one complete configuration, and lists the combinations HAProxy rejects.
+
 
 Coverage
 --------

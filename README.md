@@ -221,6 +221,10 @@ The instance is disabled unless `enabled` is written, and then `filter-enable`,
 knows no `filter-config` keyword at all, so the legacy `filter opentelemetry`
 line is what every supported version takes.
 
+Section 2.1 of [README-configuration](README-configuration) puts these class
+declarations and the legacy line into one complete configuration, and lists the
+combinations HAProxy rejects.
+
 Creating an OTel backend through the CLI requires `insecure-fork-wanted` in the
 global section.  In a worker without that option HAProxy blocks new threads and
 processes, and the addon refuses the creation before SDK providers can start

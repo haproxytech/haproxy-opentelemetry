@@ -1,7 +1,7 @@
                    -----------------------------------------
                     HAProxy OTel filter configuration guide
                                Version 2.3.0
-                        ( Last update: 2026-10-16 )
+                        ( Last update: 2026-12-06 )
                    -----------------------------------------
                          Author : Miroslav Zagorac
                    Contact : mzagorac at haproxy dot com
@@ -12,6 +12,7 @@ SUMMARY
 
   1.    Overview
   2.    HAProxy filter declaration
+  2.1.    Complete declaration example
   3.    OTel configuration file structure
   3.1.    OTel scope (top-level)
   3.2.    "otel-instrumentation" section
@@ -181,6 +182,242 @@ exposed through the 'otel.bytes_in' and 'otel.bytes_out' sample fetches (see
 section 5), so a span opened at connect and finished at close records both the
 connection lifetime and the byte volume transferred.  A scope bound to an
 HTTP-only event on a non-HTTP proxy is reported as a warning at config load.
+
+
+2.1. Complete declaration example
+-----------------------------------
+
+This example declares the OTel filter in the supported places and states: an
+instance inherited from a named defaults section, a local instance beside it,
+an enabled and a disabled class instance, deferred collection, direct listen
+and backend declarations, the legacy line, and a frontend that also instruments
+dynamic backends.  Scope names refer to the OTel configuration file below.
+
+--- haproxy.cfg (complete example) ------------------------------------
+
+global
+    # Leave insecure-fork-wanted and -dI off.  A worker then refuses to create
+    # an OTel filter at runtime, which is what you want in production.
+    stats socket /run/haproxy/admin.sock mode 660 level admin expose-fd listeners
+    log stdout format raw local0
+
+defaults base
+    mode http
+    log global
+    timeout connect 5s
+    timeout client  30s
+    timeout server  30s
+
+# Case 1: one class instance in a named defaults, inherited by frontends only.
+# A section inherited by backends only is written the same way.
+defaults otel-frontend
+    mode http
+    timeout connect 5s
+    timeout client  30s
+    timeout server  30s
+
+    filter-config otel id fe-inherited enabled config /etc/haproxy/otel.cfg frontend-scope
+    http-request otel-group fe-inherited frontend-group
+
+frontend fe-class from otel-frontend
+    bind :8080
+    default_backend app
+
+    # Second instance in the same proxy, same OTel scope.
+    filter-config otel id fe-local enabled config /etc/haproxy/otel.cfg frontend-scope
+
+    # Put fe-local before the inherited instance on the request side.
+    filter-sequence request otel/fe-local:before(otel/fe-inherited)
+
+    # Disable the inherited copy for this proxy only:
+    # filter-disable otel/fe-inherited
+
+# Case 2: class instance declared disabled (no 'enabled' after the id).
+# It is parsed, checked and initialized, but attaches to no stream.
+# No scope name is given, so it reads the top-level scope [fe-declared-off].
+frontend fe-declared-off from base
+    bind :8081
+    default_backend app
+    filter-config otel id fe-declared-off config /etc/haproxy/otel.cfg
+    # Attach it later with this directive and a reload:
+    # filter-enable otel/fe-declared-off
+
+# Case 3: SDK starts at load, collection waits for the admin CLI.
+# The OTel scope [deferred-scope] sets 'option disabled'; the class instance
+# itself is enabled, so the two states stay independent.
+frontend fe-collect-later from base
+    bind :8082
+    default_backend app
+    filter-config otel id fe-collect-later enabled config /etc/haproxy/otel.cfg deferred-scope
+
+# Case 4: direct class declaration in a listen section, TCP mode.
+listen tcp-listener from base
+    bind :9000
+    mode tcp
+    filter-config otel id tcp-listener enabled config /etc/haproxy/otel.cfg tcp-scope
+    server origin 127.0.0.1:9001
+
+# Case 5: declaration in a backend section.
+backend app from base
+    filter-config otel id be-app enabled config /etc/haproxy/otel.cfg backend-scope
+    server origin 127.0.0.1:8000
+
+# Case 6: legacy declaration, accepted from HAProxy 3.2 on.
+# Never mix it with filter-* directives in the same proxy.
+frontend fe-legacy from base
+    bind :8083
+    default_backend app-legacy
+    filter opentelemetry id legacy-otel config /etc/haproxy/otel.cfg legacy-scope
+
+backend app-legacy from base
+    server origin 127.0.0.1:8000
+
+# Case 7: dynamic backends.  This defaults section carries no OTel instance,
+# so 'add backend' can copy it without starting SDK threads.  The permanent
+# frontend below instruments the traffic sent to such backends.
+defaults dynamic
+    mode http
+    timeout connect 5s
+    timeout client  30s
+    timeout server  30s
+
+frontend fe-runtime from base
+    bind :8084
+    filter-config otel id runtime-frontend enabled config /etc/haproxy/otel.cfg frontend-scope
+    # Select only backends named 'dynamic-' plus the normalized Host value.
+    # Reserve this prefix for backends exposed by this frontend.  For example,
+    # Host 'service-b:8080' selects the published backend 'dynamic-service-b'.
+    # host_only lowercases Host and strips its port, including bracketed IPv6.
+    # Unknown names use 'initial'.  A selected backend with no available server
+    # returns 503.
+    use_backend dynamic-%[req.hdr(host),host_only]
+    default_backend initial
+
+backend initial from dynamic
+    server origin 127.0.0.1:8000
+
+-----------------------------------------------------------------------
+
+--- otel.cfg (matching OTel configuration file) -----------------------
+
+[frontend-scope]
+    otel-instrumentation fe-instr
+        config /etc/haproxy/otel.yml
+        groups frontend-group
+        scopes fe-request
+
+    otel-group frontend-group
+        scopes fe-group-request
+
+    otel-scope fe-request
+        span "incoming request" root
+        otel-event on-frontend-http-request
+
+    otel-scope fe-group-request
+        span "frontend group request"
+
+[fe-declared-off]
+    otel-instrumentation fe-off-instr
+        config /etc/haproxy/otel.yml
+        scopes fe-off-request
+
+    otel-scope fe-off-request
+        span "disabled instance request" root
+        otel-event on-frontend-http-request
+
+[deferred-scope]
+    otel-instrumentation fe-deferred-instr
+        config /etc/haproxy/otel.yml
+        option disabled
+        scopes fe-deferred-request
+
+    otel-scope fe-deferred-request
+        span "deferred request" root
+        otel-event on-frontend-http-request
+
+[tcp-scope]
+    otel-instrumentation tcp-instr
+        config /etc/haproxy/otel.yml
+        scopes tcp-connect
+
+    otel-scope tcp-connect
+        span "tcp connection" root
+        otel-event on-client-session-start
+
+[backend-scope]
+    otel-instrumentation be-instr
+        config /etc/haproxy/otel.yml
+        scopes be-request
+
+    otel-scope be-request
+        span "backend request" root
+        otel-event on-backend-http-request
+
+[legacy-scope]
+    otel-instrumentation legacy-instr
+        config /etc/haproxy/otel.yml
+        scopes legacy-request
+
+    otel-scope legacy-request
+        span "legacy filter request" root
+        otel-event on-frontend-http-request
+
+-----------------------------------------------------------------------
+
+Every scope above names the same YAML file, /etc/haproxy/otel.yml, which this
+example does not list.  HAProxy reads that file when it loads the configuration,
+so 'haproxy -c' rejects the example until the file exists.  Section 4 describes
+its contents, and test/sa/otel.yml is a complete file to start from.
+
+The following declarations are rejected, so they cannot appear in a working
+configuration.
+
+--- declarations HAProxy rejects ---------------------------------------
+
+# An anonymous defaults section cannot hold a filter declaration.
+defaults
+    filter-config otel id anon enabled config /etc/haproxy/otel.cfg frontend-scope
+
+# A proxy cannot mix the legacy line with filter-* directives.
+frontend mixed
+    filter opentelemetry id old config /etc/haproxy/otel.cfg legacy-scope
+    filter-config otel id new enabled config /etc/haproxy/otel.cfg frontend-scope
+
+# A defaults section holding filter instances cannot be inherited by listen.
+defaults filter-only
+    filter-config otel id listen-inherited enabled config /etc/haproxy/otel.cfg frontend-scope
+listen bad-listen from filter-only
+    bind :9999
+
+# Two proxies cannot each write their own line with the same id.
+frontend dup-a
+    filter-config otel id same enabled config /etc/haproxy/otel.cfg frontend-scope
+frontend dup-b
+    filter-config otel id same enabled config /etc/haproxy/otel.cfg frontend-scope
+
+-----------------------------------------------------------------------
+
+An inherited instance can be overridden locally, but only while no other proxy
+keeps the inherited copy.  In a worker that restricts new threads, 'add backend'
+is refused when the defaults section it names holds an OTel instance; that is
+why the dynamic defaults above carries none and the permanent frontend does
+the instrumentation.
+
+The class state and the addon state are independent.  'filter-enable otel/<id>',
+'filter-disable otel/<id>' and 'filter-sequence' change the configuration of a
+class instance.  'flt-otel enable @<id>' and 'flt-otel disable @<id>' only flip
+the runtime attachment flag, and leave the class state unchanged.  An instance
+declared without 'enabled' needs the former, not the latter.
+
+--- runtime commands ---------------------------------------------------
+
+echo "show filter classes" | socat stdio /run/haproxy/admin.sock
+echo "show filter instances fe-class" | socat stdio /run/haproxy/admin.sock
+echo "show filter instance fe-class otel/fe-inherited" | socat stdio /run/haproxy/admin.sock
+echo "flt-otel enable @fe-collect-later" | socat stdio /run/haproxy/admin.sock
+echo "flt-otel disable @fe-collect-later" | socat stdio /run/haproxy/admin.sock
+
+-----------------------------------------------------------------------
 
 
 3. OTel configuration file structure
