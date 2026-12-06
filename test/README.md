@@ -15,33 +15,33 @@ what tracing costs in throughput and latency at every rate-limit level.
 
 A scenario keeps its `haproxy.cfg`, `otel.cfg` and `otel.yml` in `<name>/`, is
 started by `run-<name>.sh` and is described by `README-<name>`.  The cascaded
-chain is the exception, splitting into `fe/` and `be/` under one runner.  The
-rest of the directory:
+chain is the exception, splitting into [`fe/`](fe/) and [`be/`](be/) under one
+runner.  The rest of the directory:
 
 | Path | What it is |
 |------|------------|
-| `parser/` | The parser test cases, the rule table and the awk generators |
+| [`parser/`](parser/) | The parser test cases, the rule table and the awk generators |
 | [`backend/`](backend/) | Configurations for startup and runtime backend creation |
 | [`class/`](class/) | Configurations for the declaration through the filter class |
 | `_logs/` | Where a run leaves its HAProxy output and its result files |
 | [`run-test-config.sh`](run-test-config.sh) | The single-instance runner the other `run-<name>.sh` symlinks use |
-| `run-fe-be.sh` | Starts the frontend on port 10080 and the backend on port 11080 |
+| [`run-fe-be.sh`](run-fe-be.sh) | Starts the frontend on port 10080 and the backend on port 11080 |
 | [`run-class.sh`](run-class.sh) | Starts the `class` scenario once the build carries a filter class |
-| `run-parser.sh` | Runs the parser cases and the coverage reports |
+| [`run-parser.sh`](run-parser.sh) | Runs the parser cases and the coverage reports |
 | [`run-backend.py`](run-backend.py) | Checks the filter class CLI and `add backend` with and without `insecure-fork-wanted` |
 | [`run-backend-name.py`](run-backend-name.py) | Checks backend names and callback lifetime with legacy and class declarations |
 | [`run-trace.sh`](run-trace.sh) | Runs the `trace` scenario with the native trace source started |
-| `test-speed.sh` | Runs the benchmark for one scenario or for all of them |
-| `copy-yml.sh` | Rewrites a template `otel.yml` for one scenario |
-| `otlp_http-recorder.py` | Captures the OTLP/HTTP traffic the filter exports |
-| `otlp_http-replay.py` | POSTs a capture back to an OTLP/HTTP endpoint |
-| `haproxy-common.cfg` | The global and defaults sections every scenario includes |
-| `index.html` | The static page `thttpd` serves as the origin server |
-| `README-parser` | The parser test, its case format and its coverage reports |
+| [`test-speed.sh`](test-speed.sh) | Runs the benchmark for one scenario or for all of them |
+| [`copy-yml.sh`](copy-yml.sh) | Rewrites a template `otel.yml` for one scenario |
+| [`otlp_http-recorder.py`](otlp_http-recorder.py) | Captures the OTLP/HTTP traffic the filter exports |
+| [`otlp_http-replay.py`](otlp_http-replay.py) | POSTs a capture back to an OTLP/HTTP endpoint |
+| [`haproxy-common.cfg`](haproxy-common.cfg) | The global and defaults sections every scenario includes |
+| [`index.html`](index.html) | The static page `thttpd` serves as the origin server |
+| [`README-parser`](README-parser) | The parser test, its case format and its coverage reports |
 | [`README-backend`](README-backend) | The runtime backend test and its expected CLI results |
-| `README-test-speed` | The benchmark: method, parameters and full results |
+| [`README-test-speed`](README-test-speed) | The benchmark: method, parameters and full results |
 | `README-speed-<name>` | The published result file of one benchmarked scenario |
-| `README-tools` | The OTLP/HTTP recorder and the replayer |
+| [`README-tools`](README-tools) | The OTLP/HTTP recorder and the replayer |
 
 ### Scenario tests
 
@@ -94,9 +94,10 @@ the exporters flush what they still hold, an abrupt kill throws it away.
 ### Parser test
 
 The parser test checks the configuration parser against the keyword definition
-rules of section 4.5 of README-implementation.  One case is one `haproxy -c` run
-over a generated file, and the case states whether the file must be accepted or
-rejected and, when rejected, the alert text the rejection has to carry:
+rules of section 4.5 of [README-implementation](../README-implementation).  One
+case is one `haproxy -c` run over a generated file, and the case states whether
+the file must be accepted or rejected and, when rejected, the alert text the
+rejection has to carry:
 
 ```
 % ./run-parser.sh
@@ -110,10 +111,11 @@ The driver probes these requirements and skips cases that the build cannot run,
 counting them on the last output line.
 
 Two coverage reports run after a full pass.  The first reads the keyword tables
-of `include/parser.h`, the second the entries and paragraphs of section 4.5
-itself.  A keyword or a rule with no case fails the run, so the written rules
-cannot drift away from the parser without the test saying so.  A run filtered
-with `-k` skips both reports.  Details are in [README-parser](README-parser).
+of [`include/parser.h`](../include/parser.h), the second reads the entries and
+paragraphs of section 4.5 itself.  A keyword or a rule with no case fails the
+run, so the written rules cannot drift away from the parser without the test
+saying so.  A run filtered with `-k` skips both reports.  More details are in
+[README-parser](README-parser).
 
 ### Runtime backend test
 

@@ -47,9 +47,10 @@ and then says whether it is accepted, with the reasoning either way.  A small
 team maintains the project, so answers come in days rather than hours.
 
 An accepted report gets a severity, a fix, and a release: the next regular one,
-or a release of its own when the issue is bad enough to warrant it.  The fix
-is announced in a GitHub security advisory and in the ChangeLog, and you are
-credited in both unless you ask not to be.  The project does not pay bounties.
+or a release of its own when the issue is bad enough to warrant it.  The fix is
+announced in a GitHub security advisory and in the [ChangeLog](ChangeLog), and
+you are credited in both unless you ask not to be.  The project does not pay
+bounties.
 
 ## Scope
 
@@ -91,8 +92,8 @@ Out of scope:
   carries.  See below.
 - Behaviour that appears only in a debug build.  Report that as an ordinary
   issue.
-- The test configurations and scripts under `test/`, and the stand-in library
-  under `dummy/`, which are there for development.
+- The test configurations and scripts under [`test/`](test/), and the stand-in
+  library under [`dummy/`](dummy/), which are there for development.
 
 ## Dependencies
 

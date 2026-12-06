@@ -60,9 +60,9 @@ It supports all [HAProxy](https://github.com/haproxy/haproxy/) versions from
 
 The OTel filter is built as a standalone addon outside the HAProxy source tree
 and is plugged into the HAProxy build via the `EXTRA_MAKE` variable, which lists
-directories whose `Makefile.mk` fragments are included by the HAProxy top-level
-Makefile.  The OTel addon's `Makefile.mk` sits at the top of this source tree,
-so `EXTRA_MAKE` must point to that directory.
+directories whose [`Makefile.mk`](Makefile.mk) fragments are included by the
+HAProxy top-level Makefile.  The OTel addon's [`Makefile.mk`](Makefile.mk) sits
+at the top of this source tree, so `EXTRA_MAKE` must point to that directory.
 
 The examples below assume that the OTel addon checkout sits next to the HAProxy
 source tree and that `make` is run from the HAProxy directory, referencing the
@@ -103,9 +103,9 @@ so the debug variant of the wrapper library must be installed as well.
 
 #### Without the wrapper library (compile testing)
 
-The `dummy/` directory holds a stand-in implementation of the wrapper API, so
-the filter can be compiled and linked with neither the wrapper nor the whole
-OpenTelemetry C++ SDK installed:
+The [`dummy/`](dummy/) directory holds a stand-in implementation of the wrapper
+API, so the filter can be compiled and linked with neither the wrapper nor the
+whole OpenTelemetry C++ SDK installed:
 
 ```
 make -j8 TARGET=linux-glibc EXTRA_MAKE="../haproxy-opentelemetry" OTEL_INC=../haproxy-opentelemetry/dummy/include OTEL_LIB=../haproxy-opentelemetry/dummy
@@ -460,11 +460,11 @@ These are saturation figures, measured with the haterm dummy backend at the
 machine's capacity ceiling; the `sa` configuration is moreover a deliberately
 signal-heavy stress test, and a realistic production setup produces far less
 telemetry per stream and shows a correspondingly smaller overhead.  Detailed
-methodology and additional results are in the `test/` directory.
+methodology and additional results are in the [`test/`](test/) directory.
 
 ### Test configurations
 
-The `test/` directory contains ready-to-run example configurations:
+The [`test/`](test/) directory contains ready-to-run example configurations:
 
 - **sa** -- standalone; the benchmark reference example, demonstrating spans,
   attributes, events, links, baggage, status, metrics, log records, ACL
@@ -488,9 +488,10 @@ The `test/` directory contains ready-to-run example configurations:
   supply span attributes, a log record and a transaction variable read by a
   later scope; needs a build with `USE_LUA=1`.
 
-All of them need a real wrapper build to produce anything.  Against the `dummy/`
-stand-in they still pass `haproxy -c` and start normally, which makes them into
-a smoke test of the filter itself, but no telemetry ever reaches the backend.
+All of them need a real wrapper build to produce anything.  With the stand-in in
+[`dummy/`](dummy/), they still pass `haproxy -c` and start normally, which makes
+them into a smoke test of the filter itself, but no telemetry ever reaches the
+backend.
 
 #### Quick start with Jaeger
 
@@ -500,8 +501,8 @@ Start a Jaeger all-in-one container:
 docker run -d --name jaeger -p 4317:4317 -p 4318:4318 -p 16686:16686 jaegertracing/all-in-one:latest
 ```
 
-Run one of the test configurations from the `test/` directory (each script
-resolves the HAProxy binary and its configuration files relative to it):
+Run one of the test configurations from the [`test/`](test/) directory (each
+script resolves the HAProxy binary and its configuration files relative to it):
 
 ```
 cd test && ./run-sa.sh
