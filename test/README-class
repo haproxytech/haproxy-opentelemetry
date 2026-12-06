@@ -73,6 +73,9 @@ line of the section:
   defined at: class/haproxy.cfg:33
   args:       config class/otel.cfg
 
+Section 2.1 of README-configuration puts these declarations and the legacy line
+into one complete configuration, and lists the combinations HAProxy rejects.
+
 
 Events
 ------

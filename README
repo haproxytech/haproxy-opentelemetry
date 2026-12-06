@@ -333,6 +333,9 @@ own line with the same id are still refused, and an override is refused only
 while another proxy retains an inherited copy with that id; the override is
 accepted once no proxy keeps a copy.
 
+Section 2.1 of README-configuration puts these declarations and the legacy line
+into one complete configuration, and lists the combinations HAProxy rejects.
+
 Once startup is over, HAProxy stops its workers from creating new threads and
 processes.  In such a worker the addon refuses to create an OTel backend through
 the CLI, before any SDK provider can start an export thread.  Instances created

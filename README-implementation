@@ -171,6 +171,9 @@ or, from HAProxy 3.5 on, as an instance of the "otel" filter class:
 
   filter-config otel id <id> [enabled] config <file> [<name>]
 
+Section 2.1 of README-configuration puts both declarations into one complete
+configuration, and lists the combinations HAProxy rejects.
+
 The flt_otel_parse() function (parser.c) handles the "filter" line, creates an
 flt_otel_conf structure, and delegates to parse_cfg() which loads the referenced
 YAML/CFG file.  The class callback and the legacy keyword share that function:
