@@ -1313,13 +1313,17 @@ The debug level is a bitmask that can be adjusted at runtime via the CLI.
 16.2  Test Runners
 
 All the runners run from the test/ directory.  They are POSIX shell scripts
-(/bin/sh), except run-backend.py, which is Python.
+(/bin/sh), except run-api.py, run-backend.py and run-backend-name.py, which are
+Python.
 
 The shell scenario runners accept a HAProxy binary path, a pidfile and a log
 file that replaces their timestamped default name in the test/_logs/ directory.
 run-parser.sh takes its own options instead.  The binary path is required by
 run-class.sh and run-trace.sh, optional for the remaining shell runners, and
 run-fe-be.sh appends -fe and -be to a supplied log name.
+
+The Python runners take the binary path as an optional argument and default to
+../../haproxy/haproxy, relative to the script itself.
 
 The test-speed.sh runner takes [-b backend] [-d duration] [-r rate-limits] and a
 configuration name.  The run-parser.sh runner takes [-k pattern] [-t seconds]

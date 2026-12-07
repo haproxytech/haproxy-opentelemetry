@@ -7,9 +7,12 @@ The scenario tests run real traffic through real HAProxy instances and export
 real telemetry, which you then read yourself; they assert nothing on their own.
 The parser test starts no proxy at all.  It feeds generated configuration files
 to `haproxy -c` and checks that each one is accepted, or refused with the alert
-the case names.  The backend test checks runtime creation through the admin CLI
-and its startup-only exception to the fork restriction.  The speed test measures
-what tracing costs in throughput and latency at every rate-limit level.
+the case names.  The api test declares the filter through the filter instance
+API in every way HAProxy allows and reads the resulting order and state back
+through the admin CLI.  The backend test checks runtime creation through the
+admin CLI and its startup-only exception to the fork restriction.  The speed
+test measures what tracing costs in throughput and latency at every rate-limit
+level.
 
 ### Layout
 
@@ -21,6 +24,7 @@ runner.  The rest of the directory:
 | Path | What it is |
 |------|------------|
 | [`parser/`](parser/) | The parser test cases, the rule table and the awk generators |
+| [`api/`](api/) | The fixture and the OTel configuration of the filter instance API test |
 | [`backend/`](backend/) | Configurations for startup and runtime backend creation |
 | [`class/`](class/) | Configurations for the declaration through the filter class |
 | `_logs/` | Where a run leaves its HAProxy output and its result files |
@@ -28,6 +32,7 @@ runner.  The rest of the directory:
 | [`run-fe-be.sh`](run-fe-be.sh) | Starts the frontend on port 10080 and the backend on port 11080 |
 | [`run-class.sh`](run-class.sh) | Starts the `class` scenario once the build carries a filter class |
 | [`run-parser.sh`](run-parser.sh) | Runs the parser cases and the coverage reports |
+| [`run-api.py`](run-api.py) | Checks the filter instance API matrix and the CLI readback |
 | [`run-backend.py`](run-backend.py) | Checks the filter class CLI and `add backend` with and without `insecure-fork-wanted` |
 | [`run-backend-name.py`](run-backend-name.py) | Checks backend names and callback lifetime with legacy and class declarations |
 | [`run-trace.sh`](run-trace.sh) | Runs the `trace` scenario with the native trace source started |
@@ -38,6 +43,7 @@ runner.  The rest of the directory:
 | [`haproxy-common.cfg`](haproxy-common.cfg) | The global and defaults sections every scenario includes |
 | [`index.html`](index.html) | The static page `thttpd` serves as the origin server |
 | [`README-parser`](README-parser) | The parser test, its case format and its coverage reports |
+| [`README-api`](README-api) | The filter instance API test and its combinations |
 | [`README-backend`](README-backend) | The runtime backend test and its expected CLI results |
 | [`README-test-speed`](README-test-speed) | The benchmark: method, parameters and full results |
 | `README-speed-<name>` | The published result file of one benchmarked scenario |
@@ -79,8 +85,9 @@ executable path; the other scripts use `../../haproxy/haproxy` by default.
 % ./run-fe-be.sh
 ```
 
-The backend test is the exception: [`run-backend.py`](run-backend.py) takes the
-executable path as well.  Its arguments are in [README-backend](README-backend).
+The Python runners take the HAProxy executable path as an optional argument
+and fall back to `../../haproxy/haproxy`, relative to the script.  What they
+accept is in [README-backend](README-backend) and [README-api](README-api).
 
 The exporters post to an OTLP/HTTP endpoint on `localhost:4318`, so reading the
 telemetry needs a collector there, or the OTLP/HTTP traffic recorder described
@@ -116,6 +123,23 @@ paragraphs of section 4.5 itself.  A keyword or a rule with no case fails the
 run, so the written rules cannot drift away from the parser without the test
 saying so.  A run filtered with `-k` skips both reports.  More details are in
 [README-parser](README-parser).
+
+### Filter instance API test
+
+The api test crosses the declaration sites, instance states, inheritance rules
+and the filter orders of the filter instance API.  Every combination the API
+allows is started as its own HAProxy instance, whose admin CLI must report the
+promised instance order and state.  Every combination it forbids is a single
+`haproxy -c` run that must fail with the alert naming the rule.  A hand-written
+fixture adds the class order and the CLI lookups:
+
+```
+% ./run-api.py ../../haproxy/haproxy
+```
+
+The test needs Python 3 and HAProxy 3.5 or later with the OTel filter class.  It
+uses private Unix sockets, opens no TCP listener, sends no traffic and needs no
+collector or origin server.  More details are in [README-api](README-api).
 
 ### Runtime backend test
 
