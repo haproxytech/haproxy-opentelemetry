@@ -886,7 +886,7 @@ static bool flt_otel_str_differs(const char *a, const char *b)
 	else if ((a == NULL) || (b == NULL))
 		retval = 1;
 	else
-		retval = (strcmp(a, b) != 0);
+		retval = strcmp(a, b) != 0;
 
 	OTELC_RETURN_EX(retval, bool, "%hhu");
 }

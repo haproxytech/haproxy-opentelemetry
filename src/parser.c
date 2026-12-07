@@ -1161,7 +1161,7 @@ static int flt_otel_parse_cfg_instr(const char *file, int line, char **args, int
 	}
 	else if (pdata->keyword == FLT_OTEL_PARSE_INSTR_OPTION) {
 		uint kw_bit = 0;
-		bool flag_set = (kw_mod == KWM_STD);
+		bool flag_set = kw_mod == KWM_STD;
 
 		/*
 		 * Identify the option; per the definition rules, each one may be

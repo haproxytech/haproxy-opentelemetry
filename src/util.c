@@ -356,7 +356,7 @@ const char *flt_otel_list_dump(const struct list *head)
 		(void)snprintf(retptr, sizeof(retbuf[0]), "{ %p %p %zu }", head->p, head->n, count);
 	}
 
-	return (retptr);
+	return retptr;
 }
 
 #endif /* DEBUG_OTEL */
@@ -1484,7 +1484,7 @@ int flt_otel_sample_add(struct stream *s, struct filter *f, uint dir, struct flt
 
 	OTELC_FUNC("%p, %p, %u, %p, %p, %d, %p:%p", s, f, dir, sample, data, type, OTELC_DPTR_ARGS(err));
 
-	flag_native = ((type == FLT_OTEL_EVENT_SAMPLE_ATTRIBUTE) || (type == FLT_OTEL_EVENT_SAMPLE_EVENT));
+	flag_native = (type == FLT_OTEL_EVENT_SAMPLE_ATTRIBUTE) || (type == FLT_OTEL_EVENT_SAMPLE_EVENT);
 	retval = flt_otel_sample_eval(s, f, dir, sample, flag_native, &value, err);
 
 	/* Dispatch the evaluated value to the appropriate collection. */
