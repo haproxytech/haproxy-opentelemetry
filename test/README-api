@@ -1,0 +1,123 @@
+Filter instance API test (api/)
+===============================
+
+The api test checks how the OTel filter uses the filter instance API HAProxy
+introduced in 3.5.  It asks whether every declaration and ordering combination
+the API allows ends up in the state and the order the API promises, and whether
+the combinations it forbids are refused with the alert that names the rule.
+
+The runner starts its own HAProxy instances and stops them with USR1, using only
+its own process IDs.  Their admin socket and listeners are Unix sockets in a
+private, user-owned directory under the system's temporary directory, so the
+test opens no TCP port.  A lock file makes concurrent runs by the same user take
+turns.  The test sends no traffic and needs no origin server or collector.  The
+exporters write to /dev/null; the declarations, the orders and the states are
+the subject, not the exported telemetry.
+
+The fixture and the generated files set 'chroot /', without which the exporters
+lose their output file once HAProxy has started.  That suits an isolated test
+and is not a suggested production security setting.
+
+
+Files
+-----
+
+  api/haproxy.cfg  One proxy per introspection point: inherited, overridden,
+                   single, legacy, toggled states and moved instances
+  api/otel.cfg     The single OTel scope every instance reads
+  api/otel.yml     Minimal SDK pipeline writing to /dev/null
+  run-api.py       Case generator, assertions against 'haproxy -c' and the CLI
+
+
+Combinations
+------------
+
+The configuration matrix crosses the declaration sites with the instance states.
+The sites are a frontend, a backend, a listen section, a named defaults section
+inherited by a frontend, and one inherited by a backend.  The states are the
+'enabled' token, the disabled default, and what 'filter-disable otel/<id>',
+'filter-enable otel/<id>', 'filter-disable otel' and 'filter-enable otel' make
+of a declared instance.
+
+The ordering matrix crosses the same sites with the order a sequence changes
+(global, request or response), the position (before or after) and the kind of
+reference: a filter class (trace) or an instance (otel/<id>).  Single cases
+cover what a table cannot: a move against the instance's own class, a move of an
+instance that does not exist, several sequences in one directive, a sequence in
+an inherited defaults section, an enable that precedes its declaration, a legacy
+proxy beside one that uses the class, an override of an inherited instance, and
+a defaults section that more than one frontend inherits.
+
+The rejection cases cover a missing or malformed instance id, the same instance
+declared twice in one proxy, a duplicate filter id across proxies, an anonymous
+defaults section, inheritance by a listen section or another defaults section,
+inheritance by both frontends and backends, and the legacy 'filter' line beside
+each of the 'filter-*' directives.
+
+They also cover an unknown filter class, an unknown instance in 'filter-enable',
+in 'filter-disable' or as the reference of a 'filter-sequence', a class-wide
+enable with no instance to act on, a sequence that moves a class holding several
+instances, a reference class with no such side, a malformed sequence, a sequence
+loop, and an override of an inherited instance while another proxy keeps the
+inherited copy.
+
+
+What is checked
+---------------
+
+An accepted case is one HAProxy instance started over a generated file.  It must
+start without an alert or a warning.  The runner then asks the admin CLI for the
+instance order of every side and for the state of the declared instances, and
+compares both with what the case promises: a sequence case must show the moved
+order on the side its sequence names and the declaration order on the other
+sides, and an instance inherited from a defaults section must say so.  Finally
+the instance must stop with exit status 0.
+
+A rejected case is one 'haproxy -c' run over a generated file.  It must exit
+with a positive status and print the alert text the case names, so an unrelated
+parse error cannot stand in for a missing check.  A signal exit fails the case
+even when the expected alert was printed.
+
+The fixture is started once.  Its proxies cover an inherited instance, a local
+override, one instance moved differently on each side, the OTel and the trace
+class crossing each other on request and response, state directives that each
+decide the state of one instance, a class-wide disable that is written between
+enables by id, a single instance looked up by class alone, and a legacy proxy.
+The runner reads back the class order of every side and requires the 'otel'
+class right after 'trace'.  It then checks the instance order of every fixture
+proxy and side, the enabled, disabled and inherited states, the declaration site
+and arguments of an instance, the class-only and unknown-name lookups, and that
+a legacy proxy reports no instances.
+
+
+Running
+-------
+
+Give the runner the HAProxy executable to use.  The binary path is optional and
+defaults to ../../haproxy/haproxy, relative to this script:
+
+  % ./run-api.py
+  % ./run-api.py ../../haproxy/haproxy
+  % ./run-api.py --help
+
+The runner requires HAProxy 3.5 or later and reads the version with 'haproxy -v'
+before checking support.  It checks the 'otel' and 'trace' filter classes by
+parsing a configuration, not by reading 'haproxy -vv'.  This also accepts builds
+that register the OTel class too late for the build options to list it.
+
+Configuration checks time out after ten seconds; the version probe times out
+after three seconds.  A timeout fails the run with EX_SOFTWARE (70), and each
+configuration check keeps any partial output in its case log.
+
+The runner prints a PASS line for every group of cases and every fixture check.
+It exits 0 on success and with EX_SOFTWARE (70) when a case fails or an instance
+cannot be started or stopped.  EX_UNAVAILABLE (69) means that the file is not
+executable, its version cannot be read or is older than 3.5, it has no filter
+instance API, or it carries no 'otel' or 'trace' filter class.  A missing file
+returns EX_NOINPUT (66); invalid arguments return EX_USAGE (64).  Explicit help
+exits 0.
+
+The final output line names the directory of the run under _logs/.  Its cases/
+directory holds every generated configuration with its HAProxy output and, for
+an accepted case, its CLI transcript; haproxy.log and cli.log hold the output of
+the fixture and its CLI transcript.
