@@ -109,7 +109,7 @@ function emit(name, kw, tmpl, event, want, match_text, prelude, l1, l2,   pnum, 
 		}
 		want = (parts == 2) ? part[2] : dflt[id]
 
-		forbid = ((id == "condforbid") || (id == "unlessforbid"))
+		forbid = (id == "condforbid") || (id == "unlessforbid")
 		text   = forbid ? condmatch : dupmatch
 
 		if (forbid && (condmatch == "-"))

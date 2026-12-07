@@ -213,11 +213,11 @@ END {
 			report(sprintf("uncovered rule: '%s' has no case", key))
 
 		# The schemes the entry names, one per form where it names two.
-		first = (index(text, "first-match") > 0)
-		all   = (index(text, "apply-all") > 0)
+		first = index(text, "first-match") > 0
+		all   = index(text, "apply-all") > 0
 
 		# 'otel-event' takes a condition without repeating under a scheme.
-		cond = (first || all || (index(text, "with a condition") > 0))
+		cond = first || all || (index(text, "with a condition") > 0)
 
 		if ((first || all) && (shape == "")) {
 			report(sprintf("uncovered rule: '%s' names a repetition scheme with no rules.tab row", key))
@@ -229,7 +229,7 @@ END {
 		# that names it.  The top-level entry names the scope
 		# declaration, which has nowhere to write one.
 		if (key != "top:scope") {
-			forbid = ((verdict(shape, "condforbid") != "") || (covered[key ":condforbid"] == 1))
+			forbid = (verdict(shape, "condforbid") != "") || (covered[key ":condforbid"] == 1)
 
 			if (cond && forbid)
 				report(sprintf("rule mismatch: '%s' takes a condition, a case tests it as forbidden", key))

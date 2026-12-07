@@ -142,7 +142,7 @@ class OTLPHandler(BaseHTTPRequestHandler):
             fh.write(b"\n")
             if (note is not None):
                 fh.write(("# %s\n" % note).encode())
-            is_text = (ctype.startswith('application/json') and (body_is_decoded == True))
+            is_text = ctype.startswith('application/json') and (body_is_decoded == True)
             if (is_text == True):
                 if (self.pretty_enabled == True and len(body) > 0):
                     try:

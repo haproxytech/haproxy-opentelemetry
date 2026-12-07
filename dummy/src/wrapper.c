@@ -213,7 +213,7 @@ struct otelc_text_map *otelc_text_map_new(OTELC_DBG_IFDEF(OTELC_ARGS(const char 
 	retptr->value      = NULL;
 	retptr->count      = 0;
 	retptr->size       = size;
-	retptr->is_dynamic = (text_map == NULL);
+	retptr->is_dynamic = text_map == NULL;
 
 	if (size == 0)
 		;

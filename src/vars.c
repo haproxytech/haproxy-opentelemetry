@@ -537,7 +537,7 @@ static int flt_otel_smp_add(struct sample_data *data, const char *name, size_t l
 		data->type = SMP_T_BIN;
 		chunk_init(&(data->u.str), OTELC_MALLOC(global.tune.bufsize), global.tune.bufsize);
 
-		flag_alloc = (b_orig(&(data->u.str)) != NULL);
+		flag_alloc = b_orig(&(data->u.str)) != NULL;
 	}
 
 	/* Verify the buffer allocation succeeded. */
@@ -784,7 +784,7 @@ static int flt_otel_ctx_set(struct stream *s, const char *scope, const char *pre
 		 * to free; an existing one belongs to HAProxy even when empty,
 		 * and a failed addition releases its own allocation.
 		 */
-		flag_alloc = (b_orig(&(smp_ctx.data.u.str)) == NULL);
+		flag_alloc = b_orig(&(smp_ctx.data.u.str)) == NULL;
 
 		rc = flt_otel_smp_add(&(smp_ctx.data), ctx.value, ctx.value_len, err);
 		if (rc == FLT_OTEL_RET_ERROR) {
