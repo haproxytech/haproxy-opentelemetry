@@ -36,11 +36,10 @@ iterates through a series of rate-limit values -- from full tracing (100%) down
 to the filter being completely removed -- measuring throughput and latency at
 each level.
 
-The script backs up the live configuration files in each test directory to
-.orig copies (haproxy.cfg.orig, otel.cfg.orig and otel.yml.orig) and then
-regenerates the live files for each run by applying a sed substitution to those
-.orig backups.  The substitution adjusts the rate-limit value (or disables or
-removes the filter) before each run.
+The script backs up live configuration files to .orig copies and restores them
+after the run, including an interrupted or failed run.  It refuses to overwrite
+an existing backup.  Each level starts from those backups, so changing the level
+order cannot leave a filter disabled or removed from a later measurement.
 
 In every run the otel.yml signal exporters are additionally rewired to their
 dev_null variants (ostream exporters writing to /dev/null), so the published
@@ -51,8 +50,11 @@ export.
 2. Prerequisites
 -----------------
 
-The script supports the following HTTP servers as the backend origin server
-on port 8000:
+The script tests the executable ../../haproxy/haproxy, relative to the test
+directory, unless the '-e <haproxy>' option names another one.  It starts and
+stops the backend origin server itself, so port 8000 must be free: stop the
+origin server of the manual scenarios first.  It supports the following HTTP
+servers:
 
   - haterm : HAProxy's dummy HTTP server for benchmarks, preferred when
              available.  It is built from the HAProxy source tree with
@@ -83,8 +85,9 @@ An optional tool is used when present:
 3. Running the test
 --------------------
 
-The test is executed from the test directory.  It can be run for all
-configurations at once or for a single configuration.
+Run the test from the test directory.  Python 3 is required for process control
+and readiness checks.  A per-user lock excludes other benchmark and scenario
+runs, since their fixed ports and admin socket paths cannot be shared safely.
 
 To run all configurations:
 
@@ -104,8 +107,13 @@ To run a single configuration:
 
   % ./test-speed.sh <cfg> [<dir>]
 
-Where <cfg> corresponds to a run-<cfg>.sh script and <dir> is the configuration
-directory (defaults to <cfg>).  For example:
+Where <cfg> corresponds to a run-<cfg>.sh script and <dir> selects the directory
+holding haproxy.cfg, otel.cfg and otel.yml.  The default is <cfg>, except that
+fe-be uses fe and keeps its backend configuration in be, so it refuses be as
+<dir> with EX_USAGE (64).  Paths inside these files still resolve from the test
+directory; update them when using a copied configuration.
+
+For example:
 
   % ./test-speed.sh sa
   % ./test-speed.sh fe-be fe
@@ -117,8 +125,13 @@ resolved through PATH or by an explicit path to the executable; without the
 option, haterm is preferred and thttpd is the fallback.  The '-d <duration>'
 option overrides the test duration (in seconds), while the '-r <rate-limits>'
 option replaces the default rate-limit series described in section 5 with the
-given space-separated list.  Each result file records the used backend on its
-first line.
+given space-separated list.  The '-e <haproxy>' option names the executable to
+test, by an absolute path or by one relative to the test directory; a missing
+executable ends the run with EX_NOINPUT (66) before anything is started.  Each
+result file records the used backend on its first line.
+
+A rate-limit list must contain at least one level; empty or whitespace-only
+lists return EX_USAGE (64) before starting a process or changing a file.
 
 Each rate-limit level also writes the HAProxy output of its run to the log file
 _logs/_log-haproxy-<cfg>-<ratio>; the fe-be configuration logs its instances
@@ -126,6 +139,13 @@ separately, with the -fe and -be suffixes appended to that name.  Before the
 instance is stopped, the output of the 'flt-otel scopes', 'flt-otel instruments'
 and 'flt-otel status' CLI commands is appended to the log, preserving the filter
 state and counters of the finished level.
+
+The runner waits for every HAProxy admin CLI to answer before starting the load.
+Startup failures, failed load commands, HTTP errors and failed child runs return
+a nonzero status.  Socket errors that wrk reports do not stop the run; they only
+print a warning that names the wrk log.  Cleanup signals only processes started
+by this run and sends USR1 to HAProxy, which lets telemetry flush before the
+configuration is restored.
 
 
 4. Test parameters
@@ -246,10 +266,10 @@ and in the features they exercise:
            OTEL filter instances plus the inter-process context propagation
            cost.
 
-           Note: the rate-limit is varied only on the frontend.  The backend
-           always runs with its default configuration (filter enabled,
-           hard-errors on).  The backend configuration is only modified for
-           the 'disabled' and 'off' levels.
+           The rate-limit varies only on the frontend.  Each level restores the
+           backend configuration before applying its changes.  The disabled and
+           off levels disable or remove both filters; unsampled replaces both
+           trace samplers while keeping both filters enabled.
 
   full   - Full event coverage.  Extends 'sa' with the remaining lifecycle
            events, covering every filter event except on-http-tarpit-request.

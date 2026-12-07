@@ -43,6 +43,7 @@ runner.  The rest of the directory:
 | [`test_parser_runner.py`](test_parser_runner.py) | Checks parser case validation and filtering |
 | [`test_python_runners.py`](test_python_runners.py) | Checks runner locking, readiness, cleanup and timeouts |
 | [`test_scenario_runner.py`](test_scenario_runner.py) | Checks scenario startup, signals and process ownership |
+| [`test_speed_runner.py`](test_speed_runner.py) | Checks benchmark failures and configuration restoration |
 | [`copy-yml.sh`](copy-yml.sh) | Rewrites a template `otel.yml` for one scenario |
 | [`otlp_http-recorder.py`](otlp_http-recorder.py) | Captures the OTLP/HTTP traffic the filter exports |
 | [`otlp_http-replay.py`](otlp_http-replay.py) | POSTs a capture back to an OTLP/HTTP endpoint |
@@ -89,10 +90,10 @@ so run only one scenario or benchmark at a time on the host.
 
 The runners require Python 3.  A nonblocking lock in the private run directory
 `/tmp/haproxy-otel-scenarios-<uid>/`, owned by the user with mode 0700, rejects
-another run by that user before starting HAProxy.  Do not delete the lock file
-or directory while a run is active.  The lock does not reserve ports against
-other users or programs, so stop any conflicting service before starting a new
-scenario.
+another run by that user before starting HAProxy.  Benchmarks hold the same lock
+before changing configuration files.  Do not delete the lock file or directory
+while a run is active.  The lock does not reserve ports against other users
+or programs, so stop any conflicting service before starting a scenario.
 
 The `ctx` scenario requires an executable built with `OTEL_USE_VARS=1`; without
 that option, HAProxy refuses its configuration.  The `lua` scenario requires
@@ -230,15 +231,33 @@ exercises legacy declarations and also uses class declarations when available.
 
 Its 'chroot /' fixture is for testing only, not a deployment recommendation.
 
+### Runner self-tests
+
+The runner and tool self-tests check option handling, cleanup, signals, the run
+lock and failure reporting.  Stub programs stand in for HAProxy, `wrk` and the
+origin server, so these tests need Python 3 only and no HAProxy build.  Run them
+from this directory:
+
+```
+% python3 -m unittest
+```
+
+The self-tests keep fixtures and locks in a private per-user directory named
+`haproxy-otel-usability-checks-<uid>` under the system temporary directory, so
+users do not share fixtures or lock files.  A test class fails at once when the
+directory is a link, belongs to another user or has a mode other than 0700.
+
 ### What tracing costs
 
 The speed test drives the proxy with `wrk` at a series of rate-limit levels,
 from full tracing down to the filter removed from the configuration, and reports
 the request rate, the average latency and the loss relative to the filterless
-baseline.  It needs `wrk` in PATH and an origin server on port 8000, `haterm`
-where that is available and `thttpd` otherwise.  The exporters are rewired to
-`/dev/null` during the runs, so the figures are the filter's own processing cost
-and not the cost of shipping the data.
+baseline.  It needs `wrk` in PATH and starts its own origin server on port 8000,
+`haterm` where that is available and `thttpd` otherwise, so stop the origin of
+the manual scenarios first.  It tests `../../haproxy/haproxy` unless the `-e`
+option selects another executable.  The exporters are rewired to `/dev/null`
+during the runs, so the figures are the filter's own processing cost and not the
+cost of shipping the data.
 
 ```
 % ./test-speed.sh all
