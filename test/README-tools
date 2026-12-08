@@ -11,22 +11,32 @@ otlp_http-recorder.py
 
 A simple OTLP/HTTP receiver that records all incoming traffic to files.  It
 listens for OTLP/HTTP POST requests on /v1/traces, /v1/metrics and /v1/logs
-and appends each request (headers and body) to the output file of the matching
-signal.  JSON bodies are written unchanged, or re-emitted with indentation when
---pretty is set; non-JSON bodies (e.g. protobuf) are written base64-encoded so
-that the log file stays text-safe.  Bodies sent with Content-Encoding: gzip are
-decompressed before recording.
+and appends each request to the output file of the matching signal, including
+its headers and body.  JSON bodies are written unchanged, or re-emitted with
+indentation when --pretty is set.  Gzip-compressed JSON is decompressed to keep
+captures readable.  Non-JSON bodies, such as protobuf, are stored as base64 with
+their original bytes and content encoding intact, including gzip compression.
+
+Requests must carry a single valid Content-Length header.  The recorder rejects
+missing lengths with HTTP 411, invalid lengths and incomplete bodies with HTTP
+400, lengths over 64 MiB with HTTP 413, and Transfer-Encoding with HTTP 501.  A
+rejected request is not recorded, counted or forwarded to an upstream collector.
 
 When --upstream is given, every received request is also forwarded (teed) to
 the configured OTLP/HTTP base URL in a background thread, so a real collector
 keeps receiving the data while it is being recorded.
 
 The server runs in the foreground or detaches as a daemon (--daemon), and it
-reacts to signals: SIGUSR1 and SIGTERM shut it down gracefully, SIGHUP closes
-and then reopens the output files (logrotate-friendly), and SIGUSR2 dumps a
-per-endpoint statistics snapshot to stderr.  A statistics summary is written
-to stderr on shutdown as well, and appended to the --stats-file when one is
-given, which makes the numbers survive daemon mode.
+reacts to signals: SIGUSR1 and SIGTERM shut it down gracefully, SIGHUP reopens
+the output files (logrotate-friendly) and keeps writing to the open file when
+it cannot reopen one, and SIGUSR2 dumps a per-endpoint statistics snapshot to
+stderr.  A statistics summary is written to stderr on shutdown as well, and
+appended to the --stats-file when one is given, which makes the numbers survive
+daemon mode.
+
+The recorder exits with EX_USAGE (64) for a bad option, with EX_OSERR (71) when
+it cannot listen on its address, and with EX_CANTCREAT (73) when it cannot write
+an output file, the statistics file or the PID file.
 
 Options:
 
@@ -61,11 +71,16 @@ otlp_http-replay.py
 -------------------
 
 Replays OTLP/HTTP requests previously captured by otlp_http-recorder.py.  It
-reads one or more recorded files and POSTs each captured request to the target
-OTLP/HTTP base URL.  The headers that the HTTP client library manages (Host,
-Content-Length, Connection, Accept-Encoding) are stripped before sending, and
-Content-Encoding is stripped for records whose body was stored as plaintext
-and preserved for records whose body was stored as base64.
+reads recorded files and POSTs each request to the target OTLP/HTTP base URL.
+Headers managed by the HTTP client library are stripped before sending: Host,
+Content-Length, Connection and Accept-Encoding.  Content-Encoding is stripped
+for plaintext bodies and older base64 captures whose decoder note identifies
+a decompressed gzip body.  Other base64 captures retain the original content
+encoding.  A base64 record that is damaged or cut short is reported and not
+sent.  The exit status is EX_USAGE (64) for a bad option or when no file is
+named, EX_SOFTWARE (70) when any request fails, even if other requests succeed,
+otherwise EX_DATAERR (65) when a record is damaged, and otherwise EX_NOINPUT
+(66) when an input file cannot be read.
 
 Options:
 

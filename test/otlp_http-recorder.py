@@ -8,9 +8,8 @@
 # each request (headers + body) to the configured output file.  JSON bodies are
 # written as received, or re-emitted with indentation when --pretty is set; non-
 # JSON bodies (e.g. protobuf) are written base64-encoded so that the log file
-# stays text-safe.  Bodies sent with Content-Encoding: gzip are decompressed
-# before recording (the original header is preserved in the record, and a note
-# flags the decoding step).
+# stays text-safe.  JSON bodies sent with Content-Encoding: gzip are decompressed
+# before recording; non-JSON bodies retain their original bytes and encoding.
 #
 # The server can run in the foreground or detach as a daemon (--daemon).
 # Signals:
@@ -36,6 +35,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -50,19 +50,40 @@ class OTLPHandler(BaseHTTPRequestHandler):
     quiet             = False
     timestamp_enabled = False
     upstream_url      = None
+    max_body_bytes    = 64 * 1024 * 1024
     lock              = threading.Lock()
 
     def do_POST(self):
         path = self.path.split('?', 1)[0]
-        sink = self.endpoints.get(path)
-        if (sink is None):
+        if (path not in self.endpoints):
             self.send_response(404)
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
 
-        length   = int(self.headers.get('Content-Length', '0'))
+        if ('Transfer-Encoding' in self.headers):
+            self.send_error(501, 'Transfer-Encoding is not supported; send Content-Length')
+            return
+        lengths = self.headers.get_all('Content-Length')
+        if (lengths is None):
+            self.send_error(411, 'Content-Length is required')
+            return
+        value = lengths[0].strip(' \t')
+        if ((len(lengths) != 1) or (not value.isascii()) or (not value.isdecimal())):
+            self.send_error(400, 'Invalid Content-Length')
+            return
+        # int() refuses a digit string beyond its conversion limit.
+        try:
+            length = int(value)
+        except ValueError:
+            length = None
+        if ((length is None) or (length > self.max_body_bytes)):
+            self.send_error(413, 'Request body is larger than %d bytes' % self.max_body_bytes)
+            return
         raw_body = self.rfile.read(length) if (length > 0) else b''
+        if (len(raw_body) != length):
+            self.send_error(400, 'Request body is shorter than Content-Length')
+            return
 
         # Per-endpoint statistics.
         with self.lock:
@@ -70,24 +91,23 @@ class OTLPHandler(BaseHTTPRequestHandler):
             entry['count'] += 1
             entry['bytes'] += len(raw_body)
 
-        # Auto-decode Content-Encoding: gzip for the recorded body.  The raw
-        # bytes are kept untouched so that upstream forwarding still sees the
-        # original payload exactly as the client sent it.
+        # Decode gzip only for readable JSON captures.  Keep non-JSON bytes
+        # and upstream payloads exactly as the client sent them.
         cenc            = self.headers.get('Content-Encoding', '').lower()
         body            = raw_body
         body_is_decoded = (cenc == '' or cenc == 'identity')
         note            = None
-        if (cenc == 'gzip' and len(raw_body) > 0):
+        if (cenc == 'gzip' and self.headers.get('Content-Type', '').startswith('application/json') and len(raw_body) > 0):
             try:
                 body            = gzip.decompress(raw_body)
                 body_is_decoded = True
                 note            = "body decoded from Content-Encoding: gzip (%d -> %d bytes)" %(len(raw_body), len(body))
-            except (OSError, EOFError) as e:
+            except (OSError, EOFError, zlib.error) as e:
                 body            = raw_body
                 body_is_decoded = False
                 note            = "gzip decode failed (%s); body kept as raw bytes" % e
 
-        self._record(sink, path, body, body_is_decoded, note)
+        self._record(path, body, body_is_decoded, note)
 
         # Tee the original (un-decoded) request to an upstream collector.
         if (self.upstream_url is not None):
@@ -108,9 +128,10 @@ class OTLPHandler(BaseHTTPRequestHandler):
         if (len(resp_body) > 0):
             self.wfile.write(resp_body)
 
-    def _record(self, fh, path, body, body_is_decoded, note):
+    def _record(self, path, body, body_is_decoded, note):
         ctype = self.headers.get('Content-Type', '')
         with self.lock:
+            fh = self.endpoints[path]
             if (self.timestamp_enabled == True):
                 ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 fh.write(("=== %s %s %s from %s ===\n" %(ts, self.command, path, self.client_address[0])).encode())
@@ -177,7 +198,7 @@ def daemonize(pidfile):
                     os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
-                os._exit(1)
+                os._exit(os.EX_CANTCREAT)
         sys.stderr.write("Daemon started, PID=%d\n" % pid)
         os._exit(0)
     os.setsid()
@@ -212,15 +233,28 @@ def print_stats(*streams):
                 pass
 
 
+class UsageParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(os.EX_USAGE, "%s: error: %s\n" %(self.prog, message))
+
+
+def port_number(value):
+    port = int(value)
+    if ((port < 0) or (port > 65535)):
+        raise argparse.ArgumentTypeError("port must be between 0 and 65535")
+    return port
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Simple OTLP/HTTP receiver that records traffic to files.")
+    parser = UsageParser(description="Simple OTLP/HTTP receiver that records traffic to files.")
     parser.add_argument('--daemon', '-d', action='store_true', help="run in the background as a daemon")
     parser.add_argument('--host', '-H', default='localhost', help="IP address or hostname to bind to (default: localhost)")
     parser.add_argument('--logfile-logs', '-l', default=None, help="output file for /v1/logs (default: <prefix>-logs)")
     parser.add_argument('--logfile-metrics', '-m', default=None, help="output file for /v1/metrics (default: <prefix>-metrics)")
     parser.add_argument('--logfile-traces', '-r', default=None, help="output file for /v1/traces (default: <prefix>-traces)")
     parser.add_argument('--pidfile', '-i', default=None, help="write the running PID to this file (removed on shutdown)")
-    parser.add_argument('--port', '-P', type=int, default=4318, help="TCP port to listen on (default: 4318)")
+    parser.add_argument('--port', '-P', type=port_number, default=4318, help="TCP port to listen on (default: 4318)")
     parser.add_argument('--prefix', '-x', default='_otlp_http', help="prefix used to derive default log file names (default: _otlp_http)")
     parser.add_argument('--pretty', '-p', action='store_true', help="pretty-print JSON request bodies in the log (default: no)")
     parser.add_argument('--quiet', '-q', action='store_true', help="suppress the per-request access log on stderr (default: no)")
@@ -241,7 +275,43 @@ def main():
         '/v1/metrics': args.logfile_metrics,
         '/v1/logs':    args.logfile_logs,
     }
-    log_files = {ep: open(path, 'ab', buffering=0) for ep, path in log_paths.items()}
+
+    reopen_requested   = False
+    stats_requested    = False
+    shutdown_requested = False
+
+    class RecorderServer(ThreadingHTTPServer):
+        def service_actions(self):
+            nonlocal reopen_requested, stats_requested, shutdown_requested
+            # Signal handlers only set flags.  File I/O and locking happen
+            # here so another signal cannot interrupt a lock holder and
+            # deadlock the main thread by trying to acquire the same lock.
+            if (reopen_requested == True):
+                reopen_requested = False
+                reopen_logs()
+            if (stats_requested == True):
+                stats_requested = False
+                emit_stats()
+            if (shutdown_requested == True):
+                shutdown_requested = False
+                threading.Thread(target=self.shutdown, daemon=True).start()
+
+    # Bind first, so that a busy port leaves no empty output files behind.
+    try:
+        server = RecorderServer((args.host, args.port), OTLPHandler)
+    except OSError as e:
+        sys.stderr.write("Cannot listen on %s:%d: %s\n" %(args.host, args.port, e))
+        return os.EX_OSERR
+
+    stats_fh = None
+    try:
+        log_files = {ep: open(path, 'ab', buffering=0) for ep, path in log_paths.items()}
+        if (args.stats_file is not None):
+            stats_fh = open(args.stats_file, 'a')
+    except OSError as e:
+        sys.stderr.write("Cannot open output file: %s\n" % e)
+        server.server_close()
+        return os.EX_CANTCREAT
 
     OTLPHandler.endpoints         = log_files
     OTLPHandler.pretty_enabled    = args.pretty
@@ -249,11 +319,6 @@ def main():
     OTLPHandler.timestamp_enabled = args.timestamp
     OTLPHandler.upstream_url      = args.upstream
 
-    stats_fh = None
-    if (args.stats_file is not None):
-        stats_fh = open(args.stats_file, 'a')
-
-    server = ThreadingHTTPServer((args.host, args.port), OTLPHandler)
     sys.stderr.write("OTLP/HTTP receiver listening on http://%s:%d\n" %(args.host, args.port))
     sys.stderr.write("  /v1/traces  -> %s\n" % args.logfile_traces)
     sys.stderr.write("  /v1/metrics -> %s\n" % args.logfile_metrics)
@@ -267,31 +332,53 @@ def main():
     if (args.daemon == True):
         daemonize(args.pidfile)
     elif (args.pidfile is not None):
-        with open(args.pidfile, 'w') as f:
-            f.write("%d\n" % os.getpid())
+        try:
+            with open(args.pidfile, 'w') as f:
+                f.write("%d\n" % os.getpid())
+        except OSError as e:
+            sys.stderr.write("Cannot write pidfile %s: %s\n" %(args.pidfile, e))
+            server.server_close()
+            return os.EX_CANTCREAT
 
     def shutdown_handler(signum, frame):
-        # Run shutdown() from a separate thread because serve_forever() is
-        # running on this (main) thread; calling shutdown() inline here would
-        # deadlock waiting for it to return.
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        nonlocal shutdown_requested
+        shutdown_requested = True
 
     def hup_handler(signum, frame):
+        nonlocal reopen_requested
+        reopen_requested = True
+
+    def reopen_logs():
         nonlocal stats_fh
+        failed = False
         with OTLPHandler.lock:
             for ep, path in log_paths.items():
+                # Open first: a failure then keeps the old file in use.
+                try:
+                    fh = open(path, 'ab', buffering=0)
+                except OSError as e:
+                    sys.stderr.write("Cannot reopen %s: %s; keeping the open file\n" %(path, e))
+                    failed = True
+                    continue
                 try:
                     log_files[ep].close()
                 except OSError:
                     pass
-                log_files[ep] = open(path, 'ab', buffering=0)
+                log_files[ep] = fh
             if (stats_fh is not None):
                 try:
-                    stats_fh.close()
-                except OSError:
-                    pass
-                stats_fh = open(args.stats_file, 'a')
-        sys.stderr.write("Log files reopened.\n")
+                    fh = open(args.stats_file, 'a')
+                except OSError as e:
+                    sys.stderr.write("Cannot reopen %s: %s; keeping the open file\n" %(args.stats_file, e))
+                    failed = True
+                else:
+                    try:
+                        stats_fh.close()
+                    except OSError:
+                        pass
+                    stats_fh = fh
+        if (failed == False):
+            sys.stderr.write("Log files reopened.\n")
 
     def emit_stats():
         if (stats_fh is not None):
@@ -300,7 +387,8 @@ def main():
             print_stats(sys.stderr)
 
     def usr2_handler(signum, frame):
-        emit_stats()
+        nonlocal stats_requested
+        stats_requested = True
 
     signal.signal(signal.SIGUSR1, shutdown_handler)
     signal.signal(signal.SIGTERM, shutdown_handler)
@@ -332,4 +420,4 @@ def main():
 
 
 if (__name__ == '__main__'):
-    main()
+    sys.exit(main())
