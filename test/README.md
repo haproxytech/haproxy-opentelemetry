@@ -28,7 +28,9 @@ runner.  The rest of the directory:
 | [`backend/`](backend/) | Configurations for startup and runtime backend creation |
 | [`class/`](class/) | Configurations for the declaration through the filter class |
 | `_logs/` | Where a run leaves its HAProxy output and its result files |
-| [`run-test-config.sh`](run-test-config.sh) | The single-instance runner the other `run-<name>.sh` symlinks use |
+| [`run-test-config.sh`](run-test-config.sh) | The wrapper every `run-<name>.sh` scenario symlink points to |
+| [`run-scenario.py`](run-scenario.py) | Shared lifecycle and run lock |
+| [`runner_common.py`](runner_common.py) | CLI readiness and the private run lock shared by the Python runners |
 | [`run-fe-be.sh`](run-fe-be.sh) | Starts the frontend on port 10080 and the backend on port 11080 |
 | [`run-class.sh`](run-class.sh) | Starts the `class` scenario once the build carries a filter class |
 | [`run-parser.sh`](run-parser.sh) | Runs the parser cases and the coverage reports |
@@ -37,11 +39,15 @@ runner.  The rest of the directory:
 | [`run-backend-name.py`](run-backend-name.py) | Checks backend names and callback lifetime with legacy and class declarations |
 | [`run-trace.sh`](run-trace.sh) | Runs the `trace` scenario with the native trace source started |
 | [`test-speed.sh`](test-speed.sh) | Runs the benchmark for one scenario or for all of them |
+| [`test_otlp_http_tools.py`](test_otlp_http_tools.py) | Checks OTLP/HTTP recording, replay and rotation |
+| [`test_parser_runner.py`](test_parser_runner.py) | Checks parser case validation and filtering |
+| [`test_python_runners.py`](test_python_runners.py) | Checks runner locking, readiness, cleanup and timeouts |
+| [`test_scenario_runner.py`](test_scenario_runner.py) | Checks scenario startup, signals and process ownership |
 | [`copy-yml.sh`](copy-yml.sh) | Rewrites a template `otel.yml` for one scenario |
 | [`otlp_http-recorder.py`](otlp_http-recorder.py) | Captures the OTLP/HTTP traffic the filter exports |
 | [`otlp_http-replay.py`](otlp_http-replay.py) | POSTs a capture back to an OTLP/HTTP endpoint |
 | [`haproxy-common.cfg`](haproxy-common.cfg) | The global and defaults sections every scenario includes |
-| [`index.html`](index.html) | The static page `thttpd` serves as the origin server |
+| [`index.html`](index.html) | The static page served by the origin server |
 | [`README-parser`](README-parser) | The parser test, its case format and its coverage reports |
 | [`README-api`](README-api) | The filter instance API test and its combinations |
 | [`README-backend`](README-backend) | The runtime backend test and its expected CLI results |
@@ -67,36 +73,85 @@ runner.  The rest of the directory:
 | `lua` | Values computed by a Lua script: a registered fetch, converter and action supply span attributes, a log record and a transaction variable read by a later scope | [README-lua](README-lua) |
 | `trace` | The native `otel` trace source: attachment, event, scope, action, span, context and error records at the user and state levels | [README-trace](README-trace) |
 
-Each single-instance scenario listens on port 10080, expects an origin server
-already running on 127.0.0.1:8000, and opens `/tmp/haproxy.sock` as its admin
-CLI socket; the `fe-be` pair chains 10080 to 11080 in front of the same origin
-server.  The `ctx` scenario keeps its contexts in HAProxy variables, so it needs
-an executable built with `OTEL_USE_VARS=1`; a build without that option refuses
-its configuration.  The `lua` scenario likewise needs an executable built with
-`USE_LUA=1`, and the `trace` scenario one that carries HAProxy's native trace
-subsystem, which a `USE_TRACE=0` build drops.
-
-The shell scenario runners write their instance output under `_logs/` and take
-a PID file and a log name.  The `class` and `trace` runners require the HAProxy
-executable path; the other scripts use `../../haproxy/haproxy` by default.
+The scenarios are manual examples, not automated assertions.  Start an origin
+server in one terminal from this directory and leave it running:
 
 ```
-% ./run-sa.sh
-% ./run-fe-be.sh
+% python3 -m http.server 8000 --bind 127.0.0.1 --directory .
 ```
+
+Each single-instance scenario listens on port 10080 and expects the origin on
+127.0.0.1:8000.  Its admin CLI socket is `/tmp/haproxy.sock`; most also serve
+statistics on port 8001.  The `class` scenario adds port 10081.  The `fe-be`
+pair uses the TCP ports 10080 and 11080, statistics ports 8001 and 8002, and
+`/tmp/haproxy-fe.sock` and `/tmp/haproxy-be.sock`.  These resources are fixed,
+so run only one scenario or benchmark at a time on the host.
+
+The runners require Python 3.  A nonblocking lock in the private run directory
+`/tmp/haproxy-otel-scenarios-<uid>/`, owned by the user with mode 0700, rejects
+another run by that user before starting HAProxy.  Do not delete the lock file
+or directory while a run is active.  The lock does not reserve ports against
+other users or programs, so stop any conflicting service before starting a new
+scenario.
+
+The `ctx` scenario requires an executable built with `OTEL_USE_VARS=1`; without
+that option, HAProxy refuses its configuration.  The `lua` scenario requires
+`USE_LUA=1`, and `trace` requires HAProxy's native trace subsystem.  Builds
+with `USE_TRACE=0` omit that subsystem.
+
+Start one scenario from a second terminal in this directory.  The shell runners
+accept `[<haproxy> [<pidfile> [<logfile>]]]`; `class` and `trace` require the
+executable path.  Other runners default to `../../haproxy/haproxy`, relative
+to this directory.  The `trace` runner accepts a fourth argument for the trace
+specification, defaulting to `otel:state:clean`.
+
+Use `--config-dir <dir>` to load `<dir>/haproxy.cfg` instead of the scenario's
+own file.  For `fe-be`, this selects the frontend only; the backend stays in
+`be/`.  A relative `<dir>` resolves from the directory the runner starts in, as
+the other path arguments do.  Paths inside configuration files still resolve
+from this directory.
+
+```
+% ./run-sa.sh ../../haproxy/haproxy
+```
+
+Wait for `Scenario ready`, then send traffic and inspect the exported telemetry
+and `_logs/` output yourself:
+
+```
+% curl http://127.0.0.1:10080/
+% curl http://127.0.0.1:10080/tarpit
+```
+
+The default PID file `haproxy.pid` contains the actual foreground HAProxy PID,
+not the runner PID.  The `fe-be` runner writes `<pidfile>-fe` and `<pidfile>-be`
+and appends the same suffixes to a log file named on the command line.  Its
+default logs are `_logs/_log-run-fe-<time>` and `_logs/_log-run-be-<time>`.  A
+failed child stops its sibling and makes the runner fail, including failures
+before CLI readiness.  Startup errors name the log to read.
+
+The shell runner uses `exec`, so its background PID is the Python supervisor's
+PID.  It publishes `OTEL_TEST_READY_FILE`, when set, only after every child's
+admin CLI answers `show version`, and removes the marker on exit.  It removes
+its PID files after reaping the children.
 
 The Python runners take the HAProxy executable path as an optional argument
 and fall back to `../../haproxy/haproxy`, relative to the script.  What they
 accept is in [README-backend](README-backend) and [README-api](README-api).
 
-The exporters post to an OTLP/HTTP endpoint on `localhost:4318`, so reading the
-telemetry needs a collector there, or the OTLP/HTTP traffic recorder described
-in [README-tools](README-tools), which captures the payloads and replays them
-without a collector in the way.  The `updown` scenario is the exception and
-writes its metrics to a file; the `trace` scenario is another one, exporting to
-`/dev/null` because a run is read for its native trace records rather than for
-the exported telemetry.  Stop an instance with `kill -USR1`: the soft stop lets
-the exporters flush what they still hold, an abrupt kill throws it away.
+The exporters post to an OTLP/HTTP endpoint on `localhost:4318`, so reading
+the telemetry needs a collector there, or the OTLP/HTTP recorder described in
+[README-tools](README-tools).  The recorder captures payloads and replays them
+without a collector.  The `updown` scenario writes metrics to a file instead.
+The `trace` scenario exports to `/dev/null`, since its native trace records are
+the intended output.  Press CTRL-C or send USR1, HUP, INT, QUIT or TERM to the
+runner PID to stop a scenario.  The supervisor then sends USR1 only to its own
+HAProxy children and waits for them to flush and exit.  USR1 sent to the HAProxy
+PID from the PID file ends the run the same way, and the runner still exits 0.
+Do not use `pkill` or send TERM directly to HAProxy itself, since that can stop
+unrelated instances or lose telemetry.  The common configuration gives HAProxy
+ten seconds to drain.  After fifteen seconds, the supervisor kills and reaps any
+owned child still running, then exits nonzero instead of hanging indefinitely.
 
 ### Parser test
 
