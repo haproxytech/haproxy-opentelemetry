@@ -2,15 +2,25 @@
 #
 # Copyright 2026 HAProxy Technologies, Miroslav Zagorac <mzagorac@haproxy.com>
 #
+SH_EX_USAGE=64
+
 SH_FILE="${1:-}"
  SH_EXT="${2:-}"
 
 
-if test ${#} -ne 2; then
+sh_usage ()
+{
 	echo
-	echo "usage: $(basename "${0}") input-file test-name"
+	echo "usage: $(basename "${0}") [-h] input-file test-name"
 	echo
-	exit 64
+}
+
+if test "${SH_FILE}" = "-h"; then
+	sh_usage
+	exit 0
+elif test "${#}" -ne 2; then
+	sh_usage >&2
+	exit "${SH_EX_USAGE}"
 fi
 
 sed '

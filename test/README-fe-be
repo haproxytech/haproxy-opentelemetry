@@ -116,10 +116,24 @@ Running the test
 
 From the test/ directory:
 
-  % ./run-fe-be.sh [/path/to/haproxy] [pidfile]
+  % ./run-fe-be.sh [/path/to/haproxy] [pidfile] [logfile]
 
 If no arguments are given, the script uses ../../haproxy/haproxy relative to
-test/.  The backend origin server must be running on 127.0.0.1:8000.
+test/.  Start the origin on 127.0.0.1:8000 as shown in README.md first.  This
+is a manual example with no assertions; send traffic and inspect the traces.
 
-The script launches both HAProxy instances in the background and waits.
-Press CTRL-C to stop both instances.
+The runner needs Python 3 and shares the single-run lock described in README.md
+with the other scenarios and the benchmark.  It writes real HAProxy PIDs to
+<pidfile>-fe and <pidfile>-be, defaulting to haproxy.pid-fe and haproxy.pid-be.
+A log file named on the command line gets the same -fe and -be suffixes, and the
+default logs are _logs/_log-run-fe-<time> and _logs/_log-run-be-<time>.  The
+fixed admin CLI socket paths are /tmp/haproxy-fe.sock and /tmp/haproxy-be.sock,
+with statistics on ports 8001 and 8002.  Do not run another scenario at the same
+time.
+
+Wait for 'Scenario ready' before sending traffic.  If either child fails, the
+runner soft-stops its sibling and exits nonzero, including startup failures.
+Press CTRL-C, or send USR1, HUP, INT, QUIT or TERM to the runner PID, to stop
+both owned children with USR1 and wait for their exporters to flush.  The runner
+PID is the shell command's background PID, not either HAProxy PID.  USR1 sent to
+one HAProxy PID from its PID file stops the sibling too, and the runner exits 0.

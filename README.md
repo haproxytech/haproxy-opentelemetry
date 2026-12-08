@@ -501,14 +501,35 @@ Start a Jaeger all-in-one container:
 docker run -d --name jaeger -p 4317:4317 -p 4318:4318 -p 16686:16686 jaegertracing/all-in-one:latest
 ```
 
-Run one of the test configurations from the [`test/`](test/) directory (each
-script resolves the HAProxy binary and its configuration files relative to it):
+The manual scenarios in [`test/`](test/) need Python 3 and an origin server.
+From the repository root, start the origin in a separate terminal and leave it
+running:
 
 ```
-cd test && ./run-sa.sh
+cd test
+python3 -m http.server 8000 --bind 127.0.0.1 --directory .
 ```
 
-Open the Jaeger UI at `http://localhost:16686` to view traces.
+From another terminal at the repository root, start one scenario.  Adjust the
+HAProxy path if the source trees are not siblings:
+
+```
+cd test
+./run-sa.sh ../../haproxy/haproxy
+```
+
+Wait for `Scenario ready`, then send a request from another terminal:
+
+```
+curl http://127.0.0.1:10080/
+```
+
+Open the [Jaeger UI](http://localhost:16686) to view all exported traces.  These
+scenarios do not make assertions, so inspect the telemetry and `_logs/` output
+yourself.  Run only one scenario or benchmark at a time, since they share fixed
+ports and admin sockets.  Press CTRL-C in the runner terminal to soft-stop its
+HAProxy children and flush the exporters.  Read [test/README.md](test/README.md)
+for setup details and the per-user run lock.
 
 ### Documentation
 
