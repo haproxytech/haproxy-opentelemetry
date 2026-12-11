@@ -1717,13 +1717,59 @@ The 'export_timeout' value must not exceed the 'export_interval' value.
 4.5. Providers
 ---------------
 
-Providers define resource attributes attached to all telemetry data.  Each
-provider has a user-chosen name.
+Providers define resource attributes attached to all telemetry data, and may cap
+what a span or a log record carries.  Each provider has a user-chosen name.
 
     resources                       key-value resource attributes (list)
+    span_limits                     per-span limits (map)
+    log_record_limits               per-log-record limits (map)
 
 Standard resource attribute keys include service.name, service.version,
 service.instance.id and service.namespace.
+
+The 'span_limits' and 'log_record_limits' maps arrived in wrapper version 3.5.0.
+Both require an OTel C++ SDK of 1.28.0 or newer, and naming any of their keys
+against an older SDK fails the tracer or logger start.  The 'span_limits' map
+is read only by the traces signal and the 'log_record_limits' map only by the
+logs signal.
+
+The 'span_limits' map applies per-span caps.  Without the map no span limit
+is applied and a span is unbounded.  When at least one of the keys is given,
+limits start from the SDK defaults and each key overrides its own, while the
+keys not given keep their default.  The Zipkin exporter does not enforce span
+limits.
+
+    attribute_count                 maximum attributes per span (integer,
+                                    0-4294967295, default: 128)
+    attribute_value_length          maximum bytes of a string attribute value
+                                    (integer, 0-4294967295, default: none)
+    event_count                     maximum events per span (integer,
+                                    0-4294967295, default: 128)
+    link_count                      maximum links per span (integer,
+                                    0-4294967295, default: 128)
+    event_attribute_count           maximum attributes per span event
+                                    (integer, 0-4294967295, default: 128)
+    link_attribute_count            maximum attributes per span link
+                                    (integer, 0-4294967295, default: 128)
+
+Further attributes, events or links beyond a limit are dropped.  A string value
+longer than 'attribute_value_length' is cut at the UTF-8 character boundary,
+so it may end a few bytes short of the limit; a limit of 0 keeps no part of a
+value, and without the key the length is not limited.
+
+The 'log_record_limits' map applies per-log-record caps.  Unlike span limits, a
+default applies without the map too.  With an OTel C++ SDK of 1.28.0 or newer, a
+batch log processor enforces 128 attributes per record even when the map is
+omitted.  A missing key keeps that default, and without 'attribute_value_length'
+the length is not limited.  The Elasticsearch exporter does not support these
+limits, so a record sent through it keeps all attributes and their full values.
+
+    attribute_count                 maximum attributes per log record
+                                    (integer, 0-4294967295, default: 128)
+    attribute_value_length          maximum bytes of a string attribute value
+                                    (integer, 0-4294967295, default: none)
+
+The dropping and truncation rules match the span limits above.
 
 
 4.6. Signals
