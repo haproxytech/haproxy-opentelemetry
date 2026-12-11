@@ -39,7 +39,7 @@ $(DUMMY_LIB): $(DUMMY_OBJS)
 	rm -f $@
 	$(DUMMY_AR) rcs $@ $^
 
-src/%$(DUMMY_EXT).o: src/%.c $(DUMMY_STAMP)
+src/%$(DUMMY_EXT).o: src/%.c include/opentelemetry-c-wrapper/include.h $(DUMMY_STAMP)
 	$(DUMMY_CC) $(DUMMY_CFLAGS) -c -o $@ $<
 
 clean:

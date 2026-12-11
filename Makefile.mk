@@ -166,6 +166,10 @@ OTEL_CFLAGS := $(OTEL_CFLAGS) -I$(OTEL_DIR)/include $(OTEL_DEFINE)
 # against.  Switching between the installed wrapper and the stand-in reuses the
 # same header names, so keep the selection in a stamp and make the objects and
 # the stand-in archive depend on it.  A changed selection then rebuilds both.
+# The objects depend on the wrapper headers and on the addon's own headers as
+# well, so a reinstalled wrapper or an edited header rebuilds them.
+OTEL_HEADER_DIR := $(if $(OTEL_INC),$(OTEL_INC),$(shell pkg-config --variable=includedir $(OTELC_WRAPPER)$(OTEL_DEBUG_EXT)))
+OTEL_HEADERS    := $(wildcard $(OTEL_HEADER_DIR)/$(OTELC_WRAPPER)/*.h) $(wildcard $(OTEL_DIR)/include/*.h)
 OTEL_CFG_STAMP  = $(OTEL_DIR)/src/_build_flags
 OTEL_BUILD_CFG  = $(OTEL_CFLAGS)|$(OTEL_LDFLAGS)|$(TARGET)|$(USE_THREAD)|$(DEFINE)
 ifeq ($(OTEL_CLEANING),)
@@ -178,7 +182,7 @@ endif
 $(OTEL_CFG_STAMP):
 	$(Q)echo '$(OTEL_BUILD_CFG)' > $@
 
-$(OTEL_OBJS): $(OTEL_CFG_STAMP)
+$(OTEL_OBJS): $(OTEL_CFG_STAMP) $(OTEL_HEADERS)
 
 # OTEL is no longer part of haproxy's use_opts list, so $(collect_opts_flags)
 # would not pick these up automatically.  Inject them ourselves; this include
