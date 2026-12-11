@@ -37,6 +37,7 @@ def load_runner(name):
 API = load_runner('run-api')
 BACKEND = load_runner('run-backend')
 NAME = load_runner('run-backend-name')
+LIMITS = load_runner('run-limits')
 
 
 class ConnectedSocket:
@@ -84,6 +85,31 @@ class RunnerTests(unittest.TestCase):
 
     def rundir(self):
         return self.work / ('haproxy-otel-backend-name-%d' % os.geteuid())
+
+    def test_limits_rejects_attributes_on_second_event(self):
+        trace_id = '1' * 32
+        attrs = [{'key': key, 'value': {'string_value': ''}} for key in ('ascii', 'utf8', 'overflow')]
+        target = {'name': 'target', 'span_id': '2' * 16, 'trace_id': trace_id}
+        span = {
+            'name': 'payload',
+            'span_id': '3' * 16,
+            'trace_id': trace_id,
+            'attributes': attrs,
+            'events': [
+                {'name': 'first'},
+                {'name': 'second', 'attributes': [{'key': 'ascii', 'value': {'string_value': 'abcdefghij'}}]},
+            ],
+            'links': [{'span_id': target['span_id'], 'trace_id': trace_id} for _ in range(2)],
+        }
+        log = {
+            'body': {'string_value': 'limits'},
+            'span_id': span['span_id'],
+            'trace_id': trace_id,
+            'attributes': attrs,
+        }
+        with mock.patch.object(LIMITS, 'records', side_effect=[[span, target], [log]]):
+            with self.assertRaisesRegex(RuntimeError, 'second event attributes'):
+                LIMITS.check_exports(self.work, 'zero_length')
 
     def test_private_directory_rejects_bad_mode(self):
         self.rundir().mkdir(mode=0o755)
