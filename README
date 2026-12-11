@@ -226,7 +226,7 @@ C++ version as "none", which tells it apart from a real build:
 
   % ./haproxy -vv | grep -i -E "opentelemetry|otel"
   --- command output ----------
-  Built with OpenTelemetry support (filter version 2.3.0, C++ version none, C Wrapper version 3.4.0-0).
+  Built with OpenTelemetry support (filter version 2.3.0, C++ version none, C Wrapper version 3.5.0-0).
           [OTEL] opentelemetry
   --- command output ----------
 
