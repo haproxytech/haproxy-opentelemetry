@@ -1,0 +1,68 @@
+exporters:
+  traces:
+    type:         otlp_file
+    file_pattern: "@TRACES@"
+  logs:
+    type:         otlp_file
+    file_pattern: "@LOGS@"
+
+samplers:
+  all:
+    type: always_on
+
+processors:
+  single:
+    type: single
+  batch:
+    type:                  batch
+    schedule_delay:        60000
+    max_queue_size:        64
+    max_export_batch_size: 32
+
+providers:
+  unlimited:
+    resources:
+      - service.name: "haproxy-provider-limits"
+
+  limited:
+    span_limits:
+      attribute_count:        2
+      attribute_value_length: 5
+      event_count:            1
+      link_count:             1
+      event_attribute_count:  1
+      link_attribute_count:   1
+    log_record_limits:
+      attribute_count:        2
+      attribute_value_length: 4
+
+  zero_count:
+    span_limits:
+      attribute_count: 0
+      event_count:     0
+      link_count:      0
+    log_record_limits:
+      attribute_count: 0
+
+  zero_length:
+    span_limits:
+      attribute_value_length: 0
+      event_attribute_count:  0
+      link_attribute_count:   0
+    log_record_limits:
+      attribute_value_length: 0
+
+signals:
+  traces:
+    default:
+      scope_name: "HAProxy provider limits"
+      exporters:  traces
+      samplers:   all
+      processors: "@PROCESSOR@"
+      providers:  "@PROVIDER@"
+  logs:
+    default:
+      scope_name: "HAProxy provider limits"
+      exporters:  logs
+      processors: "@PROCESSOR@"
+      providers:  "@PROVIDER@"

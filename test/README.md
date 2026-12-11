@@ -26,6 +26,7 @@ runner.  The rest of the directory:
 | [`parser/`](parser/) | The parser test cases, the rule table and the awk generators |
 | [`api/`](api/) | The fixture and the OTel configuration of the filter instance API test |
 | [`backend/`](backend/) | Configurations for startup and runtime backend creation |
+| [`limits/`](limits/) | Trace and log provider limits exported through local OTLP files |
 | [`class/`](class/) | Configurations for the declaration through the filter class |
 | `_logs/` | Where a run leaves its HAProxy output and its result files |
 | [`run-test-config.sh`](run-test-config.sh) | The wrapper every `run-<name>.sh` scenario symlink points to |
@@ -37,6 +38,7 @@ runner.  The rest of the directory:
 | [`run-api.py`](run-api.py) | Checks the filter instance API matrix and the CLI readback |
 | [`run-backend.py`](run-backend.py) | Checks the filter class CLI and `add backend` with and without `insecure-fork-wanted` |
 | [`run-backend-name.py`](run-backend-name.py) | Checks backend names and callback lifetime with legacy and class declarations |
+| [`run-limits.py`](run-limits.py) | Checks exported trace and log limits with single and batch processors |
 | [`run-trace.sh`](run-trace.sh) | Runs the `trace` scenario with the native trace source started |
 | [`test-speed.sh`](test-speed.sh) | Runs the benchmark for one scenario or for all of them |
 | [`test_otlp_http_tools.py`](test_otlp_http_tools.py) | Checks OTLP/HTTP recording, replay and rotation |
@@ -230,6 +232,35 @@ exercises legacy declarations and also uses class declarations when available.
 ```
 
 Its 'chroot /' fixture is for testing only, not a deployment recommendation.
+
+### Provider limits test
+
+The provider limits runner sends HTTP requests through HAProxy and checks the
+exported OTLP files.  It exercises span attributes, events, links and log record
+attributes with single and batch processors.  Separate providers leave limits
+unset, set small caps, drop all counted items, or set value lengths and nested
+attribute counts to zero.  The checks include UTF-8 truncation, unchanged log
+bodies and span correlation, so a configuration that ignores the limits fails.
+
+```
+% ./run-limits.py
+```
+
+Use Python 3 and a HAProxy build linked against the real wrapper 3.5.0 or newer
+with OTel C++ SDK 1.28.0 or newer and the OTLP file exporter.  The runner uses
+private Unix sockets and needs no collector or origin server.  It stops only
+its own HAProxy processes with USR1 before reading the exports.  Its 'chroot /'
+fixture is for testing only, not a suggested production security setting.
+
+Without a HAProxy argument, the runner uses `../../haproxy/haproxy`, resolved
+relative to this script rather than the current directory.  Pass an explicit
+executable path to override this default.  Explicit help exits 0 and writes to
+stdout; invalid arguments return EX_USAGE (64).
+
+A missing executable returns EX_NOINPUT (66), a non-executable file or the dummy
+wrapper returns EX_UNAVAILABLE (69), and a failed check returns EX_SOFTWARE
+(70).  Logs and OTLP files remain under `_logs/_log-run-limits-<uid>/`, grouped
+by processor and provider.  A new run overwrites the files for each case.
 
 ### Runner self-tests
 
