@@ -50,7 +50,7 @@ observability framework.
 The filter requires the
 [OpenTelemetry C Wrapper](https://github.com/haproxytech/opentelemetry-c-wrapper)
 library version
-[3.4.0](https://github.com/haproxytech/opentelemetry-c-wrapper/tree/v3.4.0),
+[3.5.0](https://github.com/haproxytech/opentelemetry-c-wrapper/tree/v3.5.0),
 which wraps the OpenTelemetry C++ SDK version 1.26.0 or newer.
 
 It supports all [HAProxy](https://github.com/haproxy/haproxy/) versions from
@@ -135,7 +135,7 @@ PKG_CONFIG_PATH=/opt/lib/pkgconfig make -j8 TARGET=linux-glibc EXTRA_MAKE="../ha
 If the filter is built in, the output contains:
 
 ```
-Built with OpenTelemetry support (filter version 2.3.0, C++ version 1.26.0, C Wrapper version 3.4.0-1028).
+Built with OpenTelemetry support (filter version 2.4.0, C++ version 1.30.0, C Wrapper version 3.5.0-1037).
 	[OTEL] opentelemetry
 ```
 
@@ -145,7 +145,7 @@ match the grep.  The list holds the classes of the build, so `lua` appears in it
 when HAProxy was built with `USE_LUA=1`:
 
 ```
-Built with OpenTelemetry support (filter version 2.3.0, C++ version 1.26.0, C Wrapper version 3.4.0-1028).
+Built with OpenTelemetry support (filter version 2.4.0, C++ version 1.30.0, C Wrapper version 3.5.0-1037).
         trace, cache-store, decomp-req, decomp-res, spoe, lua, http-comp-req, http-comp-res, bwlim-in, bwlim-out, fcgi, otel
 ```
 

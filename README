@@ -1,7 +1,7 @@
                    -----------------------------------------
                       The HAProxy OpenTelemetry filter (OTel)
-                                 Version 2.3.0
-                          ( Last update: 2026-10-16 )
+                                 Version 2.4.0
+                          ( Last update: 2026-12-16 )
                    -----------------------------------------
                            Author : Miroslav Zagorac
                      Contact : mzagorac at haproxy dot com
@@ -90,7 +90,7 @@ how to apply it.  Without those patches the build ignores EXTRA_MAKE and the
 resulting executable carries no OTel filter.
 
 To communicate with an OpenTelemetry compatible backend, the OTel filter uses
-version 3.4.0 of the OpenTelemetry C Wrapper library (which in turn uses the
+version 3.5.0 of the OpenTelemetry C Wrapper library (which in turn uses the
 OpenTelemetry C++ SDK version 1.26.0 or newer).  This means that we must have
 the library installed on the system on which we want to compile or use HAProxy.
 
@@ -179,7 +179,7 @@ After HAProxy is compiled, we can check if the OTel filter is enabled:
 
   % ./haproxy -vv | grep -i -E "opentelemetry|otel"
   --- command output ----------
-  Built with OpenTelemetry support (filter version 2.3.0, C++ version 1.26.0, C Wrapper version 3.4.0-1028).
+  Built with OpenTelemetry support (filter version 2.4.0, C++ version 1.30.0, C Wrapper version 3.5.0-1037).
           [OTEL] opentelemetry
   --- command output ----------
 
@@ -191,7 +191,7 @@ list:
 
   % ./haproxy -vv | grep -i -E "opentelemetry|otel"
   --- command output ----------
-  Built with OpenTelemetry support (filter version 2.3.0, C++ version 1.26.0, C Wrapper version 3.4.0-1028).
+  Built with OpenTelemetry support (filter version 2.4.0, C++ version 1.30.0, C Wrapper version 3.5.0-1037).
           trace, cache-store, decomp-req, decomp-res, spoe, lua, http-comp-req, http-comp-res, bwlim-in, bwlim-out, fcgi, otel
   --- command output ----------
 
@@ -226,7 +226,7 @@ C++ version as "none", which tells it apart from a real build:
 
   % ./haproxy -vv | grep -i -E "opentelemetry|otel"
   --- command output ----------
-  Built with OpenTelemetry support (filter version 2.3.0, C++ version none, C Wrapper version 3.5.0-0).
+  Built with OpenTelemetry support (filter version 2.4.0, C++ version none, C Wrapper version 3.5.0-0).
           [OTEL] opentelemetry
   --- command output ----------
 
@@ -2243,7 +2243,7 @@ only in a debug build):
   --- command output ----------
    opentelemetry filter status
   ------------------------------------------------------------------------------
-     library:         C++ 1.26.0, C wrapper 3.4.0-1028
+     library:         C++ 1.30.0, C wrapper 3.5.0-1037
      debug level:     0x077f
      export pipeline:
        signal   queued  dropped  exported  failed  last export

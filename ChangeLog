@@ -6,6 +6,141 @@ commits, with directly related commits folded into a single bullet, and the
 git log keeps the full descriptions.
 
 
+Version 2.4.0 (2026-12-16)
+--------------------------
+
+HAProxy 3.5 and later can declare the filter through its 'otel' filter class and
+the 'filter-config' directive, next to the legacy 'filter opentelemetry' line
+that every supported version accepts.  Both forms share one parser.  A proxy
+may hold several instances, a named defaults section may declare them, and the
+copies that proxies inherit from one declaration count as a single filter ID.
+The group actions are resolved for each proxy that inherits them, and an action
+in a defaults section that no proxy uses is rejected.  A backend created at
+runtime with 'add backend' receives its own copies of the class instances, and
+a runtime instance is refused while HAProxy restricts new threads, before its
+SDK providers start.  The alerts and warnings name the filter after its class in
+both declaration forms.
+
+HAProxy's own tools now show what the filter does.  The 'otel' statistics module
+adds the filter counters to 'show stat' and to the HTTP statistics page, summed
+per proxy, in release and debug builds alike.  The native 'otel' trace source
+reports the attachments, events, scopes, group actions, spans, contexts and
+errors through the 'trace' CLI controls and the '-dt' option; a failing signal
+no longer reaches the 'error' level, which is kept for the hard failures and
+the faults on the HAProxy side.  The new 'otel.backend_name' fetch gives the
+'on-backend-set' scopes and their ACLs the name of the selected backend before
+'be_name' can read it.
+
+The first proxy to be released destroyed the shared memory pools, which left
+the other proxies without them, and a proxy removed at runtime took them from
+the remaining ones; a post-deinit hook destroys them now, after every proxy and
+SDK handle is released.  The destruction of the providers at shutdown no longer
+starts another flush wait once the shared flush budget is spent, and a remaining
+budget below one microsecond, which the wrapper reads as no timeout, counts as
+spent.  A context header is matched only when the separator follows its prefix,
+so a header whose name merely begins with the prefix is no longer extracted.
+
+A scope run by an 'otel-group' action follows the soft or hard error mode of its
+instance, where its failure was only logged before.  In a TCP content rule the
+action told every sample fetch and condition that the data was final, even on
+a pass that HAProxy repeats once more data arrives.  Such a pass now runs them
+as not final: a condition that still misses data passes in neither polarity, a
+sample not yet available is left out together with whatever needed it, and the
+failure of such a fetch is not reported while more data can still arrive.
+
+The new patches directory holds the patch series that HAProxy 3.2 and 3.3 must
+carry before the addon can be built into them, and the variable tree walk builds
+against HAProxy 3.2 once more.  The addon objects are rebuilt when the wrapper
+selection, the build flags, a wrapper header or an addon header changes.  A
+HAProxy source tree or version change also rebuilds the addon objects, and a
+DEBUG_FULL build selects the debug wrapper.  The required wrapper version is
+raised to 3.5.0, whose 'span_limits' and 'log_record_limits' provider maps are
+documented and tested, and the stand-in of the dummy directory reproduces that
+version.  The documentation gained a SECURITY.md file, the README-filters notes
+on runtime filter creation and a complete filter declaration example.  The tests
+gained scenarios for the optional upstream context, the Lua values, the native
+trace source, the filter class, the runtime backend creation and the filter
+instance API, and a shared runner now starts, supervises and soft-stops the
+scenario processes.
+
+  * MINOR: test: Added the 'optctx' scenario, which traces a request with or
+    without an upstream context and picks the root span through an ACL over the
+    'otel.context' fetch.
+  * DOC: Added SECURITY.md, which names the supported release line, the channel
+    for reports, the scope of the policy and the disclosure window.
+  * MINOR: Checked the context name of the 'config' line as a name, so the alert
+    names it instead of a stray condition.
+  * MINOR: test: Widened the parser cases to the rules that no generated shape
+    could express, and checked more of the definition rules in the rule report.
+  * DOC: Corrected the standalone 'link' rule in the implementation guide.
+  * MINOR: test: Added a test in which a Lua script supplies the filter with
+    values, and a Lua integration section to the configuration guide.
+  * MINOR: Added the filter counters to the proxy statistics; the 'otel' module
+    reports the proxy totals through 'show stat' and the HTTP statistics page in
+    every build.
+  * MINOR: Exposed the filter activity as the native 'otel' trace source in
+    release and debug builds; a failing signal is no longer traced at the error
+    level.
+  * MINOR: test: Added a test of the native trace source.
+  * BUILD: Added the patch series that a stock HAProxy 3.2 or 3.3 source tree
+    needs before the addon can be built into it.
+  * BUILD: Adapted the variable tree walk to HAProxy 3.2, which keeps the older
+    layout of the variable name tree.
+  * BUILD: Rebuilt addon objects after wrapper, build-setting or header changes,
+    and after a HAProxy tree or version change; kept the stand-in archive in
+    sync with wrapper and build-setting changes.
+  * MINOR: Named the filter after its class in the alerts and warnings of both
+    declaration modes.
+  * BUILD: Walked the filter configurations through a cursor that covers the
+    legacy filters and the filter-class proxies, and detected the filter class
+    support at build time.
+  * MINOR: Counted the inherited copies of one filter declaration as a single
+    filter ID; separate declarations with the same ID remain errors.
+  * MEDIUM: Registered the 'otel' filter class with several instances per proxy;
+    a runtime instance is refused while HAProxy restricts new threads.
+  * MINOR: Resolved the inherited group actions for each proxy and rejected the
+    actions of an unused defaults section.
+  * DOC: Documented the filter classes, the inherited actions and the limits of
+    runtime filter creation, the latter in the new README-filters.
+  * MINOR: test: Covered the inherited filter IDs and group actions, the filter
+    class declarations and the runtime backend creation.
+  * BUILD: dummy: Aligned the stand-in with the wrapper API and raised it to
+    wrapper version 3.5.0.
+  * BUG/MEDIUM: Destroyed the memory pools at process shutdown, in a post-deinit
+    hook; the first proxy to be released took them from the others.
+  * BUG/MEDIUM: Bounded the shutdown flush waits; the providers are destroyed
+    without a further flush, and a budget below one microsecond counts as spent.
+  * BUG/MEDIUM: Applied the instance's error mode to failures in group scopes,
+    and evaluated sample fetches and conditions as not final during early TCP
+    content passes, so missing data caused neither a match nor a scope error.
+  * BUG/MINOR: Matched a context header only when the separator follows the
+    prefix.
+  * BUILD: Selected the debug wrapper for DEBUG_FULL builds and left an already
+    defined DEBUG_OTEL alone.
+  * MINOR: Added the 'otel.backend_name' fetch for the scopes and ACLs evaluated
+    during backend selection.
+  * DOC: Added a complete filter declaration example to the configuration guide,
+    for the filter class directives and the legacy line.
+  * DOC: Linked the file and directory references in the Markdown documentation.
+  * MINOR: test: Added the 'api' test, which declares the filter through the
+    HAProxy 3.5 filter instance API at every declaration site.
+  * BUG/MINOR: test: Kept the scenarios of the shared configuration outside the
+    automatic chroot, which hid the local exporter output files.
+  * BUG/MINOR: test: Fixed the OTLP capture and replay; compressed payloads are
+    preserved and a failed replay is reported.
+  * MINOR: test: Supervised the scenario processes with a shared runner that
+    soft-stops only the HAProxy processes it started.
+  * BUG/MINOR: test: Hardened the process control of the speed test and skipped
+    the OTel CLI diagnostics for its filter-off baseline.
+  * CLEANUP: Removed the redundant parentheses from the expressions.
+  * BUG/MINOR: test: Added the missing update of the standalone tarpit request
+    counter.
+  * DOC: Documented the 'span_limits' and 'log_record_limits' provider maps that
+    came with wrapper version 3.5.0.
+  * MINOR: test: Covered the provider limits of the traces and the log records.
+  * VERSION: Bumped the filter version to 2.4.0.
+
+
 Version 2.3.0 (2026-09-14)
 --------------------------
 
